@@ -1,0 +1,376 @@
+# 31 — خطة استيراد المسار B (قاعدة جديدة + استيراد)
+
+> **حالة الوثيقة:** خطة تنفيذ مكتوبة **لم تُنفَّذ**. لا هجرة جديدة ولا سكربت استيراد ولا تعديل على الإنتاج بسبب هذه الوثيقة.
+> **المدخل:** أرقام [`live-schema-migration-readiness.sql`](../../supabase/diagnostics/live-schema-migration-readiness.sql) على المخطط الحيّ، وأعمدة الجداول الحيّة كما في `artifacts/db-tables-audit.json`.
+> **المخرج:** مخطط `20261108` ([`21`](21-reference-schema.md)) في مشروع Supabase جديد، مع بيانات الكتالوج والمخزون والأسعار مستوردة ومطابَقة رقميًا قبل تبديل الواجهة.
+> **البديل المرفوض:** A2 (إعادة تسمية جداول المخطط الحيّ) لأن شكل الفاتورة والمخزون والأسعار مختلف بنيويًا؛ وA1 (هجين) لا يُلجأ إليه إلا إن وجب إبقاء وحدات أخرى من المخطط الحيّ تعمل في المشروع نفسه.
+> **قاعدة حاكمة:** لا تُخترع بيانات. أي قيمة غائبة (تاريخ انتهاء، سعر، معامل وحدة) تُسجَّل في `migration.exceptions` وتُعرض على المالك، ولا تُملأ بتقدير.
+
+## المحتويات
+
+1. ما يُستورد وما لا يُستورد
+2. ترتيب الخطوات وبوابات الخروج
+3. خريطة الجداول (الحيّ ← المرجعي)
+4. خريطة الأصناف (`products` ← `medicines`)
+5. خريطة الوحدات (`unit_of_measure` ← `units` + `medicine_units`)
+6. قاعدة اختيار صف السعر
+7. خريطة المخزون (`inventory` ← `batches` + `stock_batches` + `stock_movements`)
+8. المطابقات الرقمية بعد الاستيراد
+9. القطع والتراجع
+10. القرارات المطلوبة من المالك قبل التنفيذ
+
+---
+
+## 1. ما يُستورد وما لا يُستورد
+
+### 1.1 داخل النطاق (المرحلة الأولى)
+
+| النطاق | من الحيّ | إلى المرجعي | لماذا |
+|---|---|---|---|
+| الحسابات والمخازن | `tenants`, `warehouses` | `tenants`, `warehouses`, `tenant_settings` | أساس العزل؛ مخزن واحد لكل حساب (ADR-025) |
+| الكتالوج | `products` | `units`, `medicines`, `medicine_units`, `medicine_categories` | البيع يحتاج صنفًا ووحدة بيع |
+| التشغيلات والأرصدة | `inventory` | `batches`, `stock_batches`, `stock_movements` (opening) | FEFO لا يعمل بلا تشغيلات وتواريخ انتهاء |
+| الأسعار | `price_lists`, `price_list_items` | `price_lists`, `price_list_items` | السعر المرجعي الذي يفرضه `app.post_sale` |
+| الأطراف | `customers`, `suppliers` | `customers`, `suppliers` | الفاتورة تحتاج عميلًا، والاستلام يحتاج مورّدًا |
+
+### 1.2 خارج النطاق (تبقى في المشروع الحيّ للقراءة فقط)
+
+- **المستخدمون وكلمات المرور:** لا تُستورد التجزئات. المخطط المرجعي يستخدم Argon2id، والحيّ تجزئات مختلفة. يُنشأ حساب المالك ويدعو موظفيه، وتُمنح الأدوار من بذور `0002`.
+- **الفواتير والمشتريات التاريخية:** أشكالها مختلفة (`invoice_number/total_amount` مقابل `doc_number/total`، وأسطر بلا `tenant_id`). تبقى أرشيفًا للقراءة في المشروع القديم 30 يومًا على الأقل، ولا تُستورد في المرحلة الأولى. أي حاجة لتقارير تاريخية داخل النظام الجديد = مشروع منفصل بقواعد تحويل مكتوبة.
+- **الحركات والتحويلات والجرد والاعتمادات والرواتب والمحاسبة:** لا مقابل لها في المخطط المرجعي الحالي، أو تحتاج قرارًا في `08`/`19`.
+- **الحقول بلا موضع في المخطط المرجعي:** `products.min_stock_level/max_stock_level/reorder_point/reorder_quantity/shelf_life_months/storage_conditions/prescription_required/manufacturer` (نصّي)، و`inventory.location` النصّي، و`price_list_items.min_margin_percent/cost_price/max_quantity`. تُصدَّر إلى `migration.dropped_fields` مع قيمة كل حقل وعدد الصفوف، ولا تُهمل بصمت.
+
+### 1.3 قاعدة العدد المغلق
+
+لكل جدول حيّ مستورد:
+
+```
+الصفوف المستوردة + صفوف الاستثناءات = الصفوف المؤهَّلة في اللقطة
+```
+
+فلا يوجد "فرق صامت": إما صف في `public`، أو صف في `migration.exceptions` بسببه. المطابقات في §8 تقارن بهذه القاعدة.
+
+---
+
+## 2. ترتيب الخطوات وبوابات الخروج
+
+الخطوات تُنفَّذ بالترتيب؛ لا تبدأ خطوة قبل تحقق بوابة الخروج التي قبلها.
+
+| # | الخطوة | المُخرَج | بوابة الخروج |
+|---|---|---|---|
+| 0 | **فحص ما قبل الاستيراد** (قراءة فقط) | ملفان: `readiness` (12 استعلامًا) + `preflight-extra` (§10.2) | أرقام اللوحة 7 محفوظة، والاستثناءات المتوقعة معدودة |
+| 1 | **خط الأساس والتجميد** | `migration.run` بسطر بداية، ولقطة أعداد §7 | الكتابة على المشروع الحيّ متوقفة (وضع الصيانة) |
+| 2 | **المشروع الجديد** | مشروع Supabase جديد + `0001` ثم `0002` ثم `0003` | `test:isolation` 34/34، `test:prices` 6/6، `check:security` بلا فشل |
+| 3 | **التصدير إلى staging** | مخطط `migration` يحوي جداول الحيّ المختارة | عدد صفوف staging = عدد صفوف اللقطة لكل جدول (COUNT فقط) |
+| 4 | **الحسابات والمخازن** | `tenants`, `warehouses`, `tenant_settings`, `migration.warehouse_map` | مخزن واحد لكل حساب، وslug فريد، والعدد = حسابات اللوحة |
+| 5 | **الوحدات والأصناف** | `units`, `medicine_categories`, `medicines`, `medicine_units`, `migration.*_map` | `count(distinct sku مطبَّع) = imported medicines`، وكل صنف له وحدة بيع واحدة |
+| 6 | **التشغيلات والأرصدة** | `batches`, `stock_batches`, ثم حركة `opening` لكل رصيد | الكمية المستوردة + كمية الاستثناءات = كمية الحيّ |
+| 7 | **الأسعار** | `price_lists` (واحدة افتراضية) + `price_list_items` | كل صنف نشط مستورد له صف سعر واحد على الأقل أو استثناء مسمّى |
+| 8 | **الأطراف والحسابات** | `customers`, `suppliers` + حساب المالك وعضوياته | عدد الأطراف = الحيّ بعد الاستثناءات، وصفر `balance` غير مبرَّر |
+| 9 | **المطابقة والقطع** | تقرير §8 + تبديل `public/supabase-config.js` ومتغيرات الخادم | كل فحوص §8 خضراء، ودخول/بيع تجريبي واحد ناجح |
+
+**التنفيذ المعامَلاتي:** كل خطوة استيراد (4–8) تعمل في معاملة واحدة لكل حساب (`BEGIN … COMMIT`) وبـ`run_id` واحد. إعادة أي خطوة آمنة لأن كل إدراج `ON CONFLICT` على مفتاح طبيعي (slug، sku، مفتاح التشغيلة، مفتاح سعر الصنف/الوحدة). الاستثناءات تُعاد كتابتها لنفس `run_id` لا تُضاعف.
+
+**لماذا لا يُعاد `0003` بعد الاستيراد:** الهجرة `0003` تُشغَّل مع الخطوة 2 على قاعدة فارغة (لا أثر)، وتُنشئ الفهرس الفريد للقائمة الافتراضية. إعادة تشغيلها بعد الاستيراد ستسعّر الأصناف الناقصة **بالتكلفة**، وهو قرار تجاري لا تقني؛ لا يُفعل إلا بموافقة صريحة في §10.
+
+---
+
+## 3. خريطة الجداول (الحيّ ← المرجعي)
+
+| الحيّ | المرجعي | التحويل الحاكم |
+|---|---|---|
+| `tenants.id/name/name_ar/code` | `tenants.id/slug/name/status` | `id` يُعاد استخدامه؛ `slug` من `code` المطابق `^[a-z0-9][a-z0-9-]{2,30}$` وإلا `t-` + أول 8 من UUID؛ `status='active'` |
+| `tenants` (إعدادات) | `tenant_settings` | `currency='EGP'`، `timezone='Africa/Cairo'`، `settings` تحمل `legacy_tenant_id` |
+| `warehouses` (كلها للحساب) | `warehouses` (صف واحد) | قاعدة الدمج في §7.1؛ `code='MAIN'` |
+| `products` | `medicines`, `medicine_units` | §5 و§6 |
+| `inventory` | `batches`, `stock_batches`, `stock_movements` | §7 |
+| `price_lists` | `price_lists` | قائمة `retail` واحدة افتراضية لكل حساب (§6.1) |
+| `price_list_items` | `price_list_items` | صف واحد لكل (صنف، وحدة) بقاعدة §6.2 |
+| `customers` | `customers` | `name`، `phone`، `credit_limit`؛ `kind` من `type/customer_type` وإلا `pharmacy`؛ `balance` = `current_balance` (بقرار §10) |
+| `suppliers` | `suppliers` | `name`، `phone`، `tax_id`، `balance=current_balance` (بقرار §10) |
+| `users` | `users` | لا استيراد تجزئات؛ إنشاء حساب المالك فقط |
+| `sales_invoices*`, `purchase_*` | — | أرشيف للقراءة، خارج النطاق |
+
+---
+
+## 4. خريطة الأصناف (`products` ← `medicines`)
+
+### 4.1 الحقول
+
+| الحيّ | المرجعي | القاعدة |
+|---|---|---|
+| `tenant_id` | `tenant_id` | من الخريطة، لا من الصف |
+| `sku` | `medicines.sku` | `btrim` ثم مطابقة حالة موحّدة `upper` للتجميع؛ القيمة الأصلية تُحفظ كما هي |
+| `name_ar` | `trade_name_ar` | `btrim`؛ إن فرغت فـ`name`؛ إن فرغ الاثنان فـ`sku` (العمود `NOT NULL`) |
+| `name` | `trade_name_en` | `btrim`، ويبقى فارغًا إن غاب |
+| `scientific_name` | `scientific_name` | كما هو |
+| `dosage_form` | `form` | كما هو |
+| `strength` | `strength` | كما هو |
+| `category_id` | `medicine_categories.id` | تصنيف واحد لكل قيمة حيّة داخل الحساب؛ `parent_id=NULL`؛ الاسم المطابَع |
+| `manufacturer` | `medicines.manufacturer` | نصّي كما هو |
+| `is_active` | `medicines.is_active` | `coalesce(is_active,true)`؛ الصفوف `deleted_at IS NOT NULL` مستثناة |
+| `barcode` | `medicine_units.barcode` | على وحدة البيع الوحيدة للصنف (لا عمود باركود في `medicines`) |
+| `min_stock_level` … `prescription_required` | — | `migration.dropped_fields` |
+
+### 4.2 التكرار داخل الحساب
+
+المخطط الحيّ يسمح بتكرار `sku` لأن الصنف مرتبط بمخزن؛ المخطط المرجعي يفرض `UNIQUE (tenant_id, sku)`.
+
+1. مفتاح التجميع: `tenant_id` + `upper(btrim(sku))`.
+2. الصف الممثِّل (canonical): الأعلى قيمة مخزون (`sum(quantity × coalesce(unit_cost,cost_price))` من `inventory`)، ثم الأقدم `created_at`، ثم الأصغر `id`.
+3. الحقول الناقصة في الصف الممثِّل تُكمَّل من بقية صفوف المجموعة بنفس ترتيب الأولوية (أول قيمة غير فارغة).
+4. كل صف غير ممثِّل يُسجَّل في `migration.product_duplicates` (sku، المعرّفان، سبب الاختيار). الصنف الواحد الناتج يجمع أرصدة كل صفوفه في §7.
+5. `sku` فارغ أو `NULL`: يُولَّد `LEG-` + أول 8 أحرف من UUID الصف الممثِّل، ويُسجَّل في `migration.generated_skus` للمراجعة.
+
+**بوابة:** `count(distinct upper(btrim(sku)))` لكل حساب = عدد صفوف `medicines` المستوردة لذلك الحساب.
+
+---
+
+## 5. خريطة الوحدات (`unit_of_measure` ← `units` + `medicine_units`)
+
+المخطط الحيّ لا يملك جدول وحدات ولا معاملات تحويل: كل صنف له نص `unit_of_measure` واحد، وكل الأسعار والأرصدة بوحدته. لذلك:
+
+1. **قاموس تطبيع** (جدول `migration.uom_map`) يطابق النص المطبَّع (`lower` + إزالة التشكيل + توحيد المسافات والهمزات) إلى رمز قياسي: `box`, `strip`, `tablet`, `bottle`, `ampoule`, `vial`, `sachet`, `tube`, `jar`, `piece`, بالإضافة إلى المرادفات العربية/الإنجليزية المعروفة (علبة/box، شريط/strip، قرص/tablet، زجاجة/bottle، أمبول/ampoule، فيال/vial، كيس/sachet، أنبوب/tube، برطمان/jar، قطعة/piece).
+2. **قيمة غير معروفة:** تُنشأ وحدة خاصة بالحساب برمز `uom-` + أول 8 أحرف من بصمة النص (`md5`)، واسمها النص الأصلي، وتُسجَّل في `migration.unknown_uoms`. لا تُخمَّن كوحدة معروفة.
+3. **لكل صنف وحدة بيع واحدة:** `medicine_units` بصف واحد، `factor=1`، `is_base=true`، إلى وحدة `unit_of_measure` المطابقة. هذا يطابق بالضبط شرط "وحدة البيع" في [`0003`](../../supabase/migrations/20261108000003_default_price_list_backfill.sql) (الأساسية أو الوحيدة).
+4. **بلا تحويلات:** لا تُنشأ علاقات box↔strip لاحقًا في هذه المرحلة؛ البيع بالشريط من علبة مستوردة غير ممكن حتى يضيف المشغّل `medicine_units` إضافية بمعامل صحيح. يُسجَّل ذلك كقيد معروف، لا كخطأ استيراد.
+5. `barcode` الحيّ الفريد يُنسخ إلى وحدة الصنف. التكرار لا يمنعه المخطط المرجعي، لكنه يُسجَّل في `migration.duplicate_barcodes` لأنه يربك البحث.
+
+**بوابة:** كل صنف مستورد له صف `medicine_units` واحد بالضبط، و`units` للحساب = عدد الرموز المستخدمة فعلًا.
+
+---
+
+## 6. قاعدة اختيار صف السعر
+
+### 6.1 اختيار القائمة المرجعية (لكل حساب)
+
+القائمة المرجعية هي التي يصبح `is_default=true` ويُستورد منها السعر. الترتيب حتمي، ويُسجَّل في `migration.price_list_choice`:
+
+1. قائمة افتراضية نشطة على **المخزن المحتفظ به** (§7.1).
+2. ثم أي قائمة افتراضية نشطة في الحساب (الأكثر صفوف سعر صالحة، ثم الأصغر `id`).
+3. إن لم توجد افتراضية: قائمة `code='retail'` النشطة على المخزن المحتفظ به، ثم الأكثر صفوفًا صالحة، ثم الأصغر `id`.
+4. إن لم توجد أي قائمة: تُنشأ `retail` فارغة افتراضية (كما تفعل `0003`).
+5. صفة الافتراضي تُزال عن الباقي، والفهرس `uq_price_lists_one_default` يمنع التكرار.
+
+### 6.2 اختيار الصف لكل صنف
+
+**نطاق المرشحين:** صفوف القائمة المرجعية أولًا. إن لم يكن للصنف صف فيها، يُبحث في بقية قوائم الحساب النشطة بترتيب: المخزن المحتفظ به، ثم `is_default`، ثم عدد الصفوف، ثم `id` — حتى لا يفقد صنف سعره الوحيد لأنه في قائمة مخزن آخر. المصدر يُسجَّل في `migration.price_row_map.source_list_id`.
+
+**الاستبعاد (قبل الترتيب):**
+
+- `pli.is_active = false` أو `valid_until < current_date` أو `valid_from > current_date`.
+- `coalesce(pli.unit_price, pli.price, 0) <= 0`.
+- الصنف مستثنى في §4 (محذوف/غير نشط).
+
+**الترتيب (صف واحد يفوز):**
+
+```
+min_qty := coalesce(pli.min_qty, pli.min_quantity, 1)
+ORDER BY min_qty ASC,                 -- شريحة الكمية 1 أولًا
+         pli.valid_from DESC NULLS LAST,
+         pli.updated_at DESC,
+         pli.id DESC
+```
+
+السعر الفعّال = `round(coalesce(pli.unit_price, pli.price), 2)` — `unit_price` أولًا لأنه ما يقرأه كتالوج البيع. `min_price` يبقى `NULL`: لا يُشتق من `cost_price` أو `min_margin_percent`، فهو حد قانوني بشري.
+
+**الحالات المسجَّلة:**
+
+| الحالة | التسجيل | الأثر |
+|---|---|---|
+| فاز صف بـ`min_qty > 1` (لا صف لوحدة واحدة) | `PRICE_SLICE_BASE_QTY` | السعر يُستورد كما هو، ويُنبه المالك أن البيع بكمية 1 سيأخذ سعر شريحة أكبر |
+| الصنف له عدة صفوف بشرائح | `PRICE_SLICES_COLLAPSED` | صف واحد فقط يُستورد، والباقي يبقى في التقرير |
+| وجد سعرًا في قائمة غير مرجعية | `PRICE_SOURCE_FALLBACK` | يُستورد، ويُنشأ الصف في القائمة الافتراضية الجديدة |
+| لا سعر صالح | `PRICE_GAP` | يظهر في [`price-coverage-gaps.sql`](../../supabase/diagnostics/price-coverage-gaps.sql)؛ البيع منه مرفوض بـ`SALE_PRICE_REFERENCE_MISSING` حتى يُسعَّر |
+
+**استعلام القاعدة (توضيحي، لا يُنفَّذ في هذه المرحلة):**
+
+```sql
+with candidate as (
+  select pli.product_id,
+         round(coalesce(pli.unit_price, pli.price), 2) as price,
+         coalesce(pli.min_qty, pli.min_quantity, 1)     as min_qty,
+         pli.valid_from, pli.updated_at, pli.id,
+         pl.id as list_id,
+         row_number() over (
+           partition by pli.product_id
+           order by coalesce(pli.min_qty, pli.min_quantity, 1),
+                    pli.valid_from desc nulls last,
+                    pli.updated_at desc,
+                    pli.id desc
+         ) as rn
+    from migration.price_list_items pli
+    join migration.price_lists pl on pl.id = pli.price_list_id
+   where pli.product_id = any (%s)          -- أصناف الحساب المستوردة
+     and coalesce(pli.is_active, true)
+     and coalesce(pli.unit_price, pli.price, 0) > 0
+     and (pli.valid_from  is null or pli.valid_from  <= current_date)
+     and (pli.valid_until is null or pli.valid_until >= current_date)
+)
+select * from candidate where rn = 1;
+```
+
+### 6.3 الصنف بلا سعر بعد الاستيراد
+
+لا يُسعَّر تلقائيًا في الاستيراد. الخيارات المعروضة على المالك في §10:
+
+- **أ)** يبقى فجوة (البيع مرفوض) حتى يُسعَّر يدويًا — الأصح تجاريًا.
+- **ب)** إعادة تشغيل `0003` بعد الاستيراد فتسعّره بالتكلفة (متوسط مرجّح ثم آخر تكلفة)، مع وسم `PRICE_FROM_COST` في تقرير الاستيراد. قرار صريح، لا افتراضي.
+
+---
+
+## 7. خريطة المخزون (`inventory` ← `batches` + `stock_batches` + `stock_movements`)
+
+### 7.1 اختيار المخزن المحتفظ به (ADR-025)
+
+لكل حساب: المخزن `is_main=true` غير المحذوف، وإلا الأعلى قيمة مخزون (`sum(quantity × coalesce(unit_cost,cost_price))`)، وإلا الأصغر `id`. يُسجَّل في `migration.warehouse_map` مع كل مخازن الحساب، وتُجمع أرصدتها في المخزن المحتفظ به. الحساب ذو المخازن المتعددة يظهر في `1b` ويحتاج موافقة المالك على الدمج (§10).
+
+### 7.2 مفتاح التشغيلة
+
+`batches`: `UNIQUE (tenant_id, medicine_id, batch_no, expiry_date)`.
+
+- `batch_number` فارغ ⇒ `IMP-` + أول 8 من UUID صف `inventory` (معرّف مستقر).
+- `expiry_date` فارغ ⇒ **لا استيراد**: صف في `migration.exceptions` بالسبب `MISSING_EXPIRY` مع الكمية والقيمة. لا تاريخ بديل.
+- الصفوف المتعددة بنفس (صنف، رقم تشغيلة، انتهاء) — بما فيها القادمة من مخازن مدموجة — تُدمج في تشغيلة واحدة.
+
+### 7.3 الرصيد والحالة
+
+`stock_batches`: `UNIQUE (tenant_id, warehouse_id, location_id, batch_id)` ⇒ صف واحد لكل تشغيلة في موقع واحد. لذلك لا تُقسَّم الكمية الواحدة إلى صفوف حالات؛ تُختار الحالة بالأولوية:
+
+| الأولوية | الشرط الحيّ | `batches.status` | `stock_batches.status` |
+|---|---|---|---|
+| 1 | `is_quarantined` | `quarantine` | `quarantine` |
+| 2 | `expiry_date < current_date` أو `is_expired` | `expired` | `blocked` |
+| 3 | `damaged_quantity > 0` أو `expired_quantity > 0` | `active` | `damaged` |
+| 4 | `staging_quantity > 0` | `active` | `blocked` |
+| 5 | غير ذلك | `active` | `available` |
+
+الأثر: التشغيلة ذات الجزء التالف تُحجب كلها عن FEFO (لأن `allocate_fefo` يقرأ `status='available'` فقط) — تحفّظ مقصود، ويُسجَّل في التقرير لأن الجزء السليم لا يُباع حتى يُسوّى يدويًا.
+
+الحقول:
+
+- `qty_on_hand = quantity` (3 منازل)،
+- `qty_reserved = least(quantity, greatest(0, quantity - coalesce(available_quantity, quantity)))`،
+- `unit_cost = round(coalesce(unit_cost, cost_price, 0), 4)`,
+- `location_id` = الموقع الافتراضي الوحيد للمخزن (`storage_locations WHERE is_default`)، و`location` النصّي الحيّ لا يُستورد.
+
+**المخزون السالب:** `stock_batches.qty_on_hand >= 0` بقيد صارم. أي صف حيّ بكمية سالبة يُستثنى (`NEGATIVE_STOCK`) ويُعرض على المالك، ولا يُقصّ إلى صفر بصمت.
+
+### 7.4 حركة الافتتاح
+
+لا تُكتب `stock_batches` برصيد نهائي مباشرة (المبدأ 8: كل تغيير = حركة). التسلسل لكل تشغيلة:
+
+1. `INSERT INTO batches` (بحالة التشغيلة من §7.3).
+2. `INSERT INTO stock_batches (qty_on_hand = 0, qty_reserved = 0, unit_cost, status)`.
+3. `INSERT INTO stock_movements (movement_type='opening', qty_delta = qty_on_hand, unit_cost, ref_type='import', reason='INITIAL_IMPORT', occurred_at = لقطة الخطوة 1)` — فيطبّق الـtrigger الرصيد.
+
+`ref_id` = `migration.run_id` ليمكن حذف حركات استيراد فاشل في بيئة اختبار، ولا يُستخدم في الإنتاج بعد المطابقة.
+
+---
+
+## 8. المطابقات الرقمية بعد الاستيراد
+
+تُنفَّذ كلها **بعد** الخطوة 8 وقبل تبديل الواجهة، وتُقارَن بأرقام اللوحة 7 وملخص 6 المحفوظين في الخطوة 0/1.
+
+| # | الفحص | المصدر في التشخيص | التسامح |
+|---|---|---|---|
+| M1 | عدد الحسابات المستوردة = الحسابات غير المحذوفة | `7.tenants` | مطابقة تامة |
+| M2 | `count(warehouses) = count(tenants)` ولا حساب بمخزنين | `1a`, `1b` | مطابقة تامة |
+| M3 | كل حساب له قائمة افتراضية واحدة | `2a`, `2b` | مطابقة تامة (يفرضها الفهرس) |
+| M4 | `count(distinct upper(btrim(sku)))` = عدد `medicines` | `7.active_products` | مطابقة تامة بعد خصم المحذوف |
+| M5 | `stock_qty المستورد + qty الاستثناءات = qty الحيّ` | `5.qty_on_hand`, `7` | مطابقة تامة (3 منازل) |
+| M6 | قيمة المخزون بالتكلفة | `5.stock_value_cost`, `7` | `abs(diff) ≤ 0.02` لكل صنف، و`≤ 0.05` لكل حساب |
+| M7 | عدد صفوف الأسعار المستوردة = عدد الأصناف المسعّرة المختارة | `3a`, `6.priced_products` | `imported + gaps = active_products` |
+| M8 | أصناف نشطة بلا سعر | `4`, `7.active_products_without_price` | لا تتجاوز فجوات `PRICE_GAP` المسجَّلة (والمستثناة من البيع) |
+| M9 | قيمة البيع المتوقعة | `7.stock_value_selling` | إرشادية: الفرق المتوقع حيث استُخدم بديل سعري، ويُشرح سطرًا سطرًا |
+| M10 | عدد العملاء والموردين | `customers`/`suppliers` الحيّة | مطابقة تامة بعد الاستثناءات |
+| M11 | صفر مخالفات قيود: تكرار تشغيلة، سعر مكرر، وحدة مفقودة | — | الاستعلامات ترجع صفرًا |
+
+**استعلامات المطابقة (توضيحية):**
+
+```sql
+-- M5: الكمية المستوردة + الاستثناءات = كمية اللقطة (لكل حساب)
+select t.id,
+       coalesce((select sum(sb.qty_on_hand)
+                   from public.stock_batches sb
+                  where sb.tenant_id = t.id), 0)                    as imported_qty,
+       coalesce((select sum(e.qty)
+                   from migration.exceptions e
+                  where e.tenant_id = t.id
+                    and e.kind = 'MISSING_EXPIRY'), 0)              as exception_qty,
+       coalesce((select sum(i.quantity)
+                   from migration.inventory i
+                  where i.tenant_id = t.id), 0)                     as live_qty
+  from public.tenants t;
+```
+
+```sql
+-- M7/M8: تغطية الأسعار بعد الاستيراد
+select m.tenant_id,
+       count(*)                                                    as active_medicines,
+       count(pli.id)                                               as priced_medicines,
+       count(*) filter (where pli.id is null)                      as gaps
+  from public.medicines m
+  join public.price_lists pl
+    on pl.tenant_id = m.tenant_id and pl.is_default
+  left join public.price_list_items pli
+    on pli.tenant_id = m.tenant_id
+   and pli.price_list_id = pl.id
+   and pli.medicine_id = m.id
+ where m.is_active
+ group by m.tenant_id;
+```
+
+أي فحص أحمر = **توقف**: تُصلَح الخريطة أو القاعدة في مشروع الاختبار، ولا تُبدَّل الواجهة.
+
+---
+
+## 9. القطع والتراجع
+
+**القطع:**
+
+1. إعلان نافذة صيانة قصيرة (كتابة متوقفة على المشروع الحيّ).
+2. تصدير اللقطة النهائية واستيرادها (خطوات 3–8) والمطابقة (§8).
+3. تبديل `public/supabase-config.js` إلى مفتاح المشروع الجديد (`sb_publishable_…`)، ومتغيرات الخادم، ونشر Worker/Pages.
+4. فحص دخان واحد: دخول المالك، قراءة صنف، بيع تجريبي واحد (يفشل عمدًا إن بقي صنف بلا سعر — وهذا مقصود).
+5. المشروع الحيّ يبقى **للقراءة فقط** 30 يومًا، ثم يُقرَّر أرشفته.
+
+**التراجع:** إعادة `supabase-config.js` والمتغيرات إلى المشروع الحيّ. لا كتابة على الحيّ بعد التجميد، فأي فاتورة أُنشئت على الجديد بعد القطع تُسجَّل يدويًا قبل التراجع. لا Down Migration: المشروع الجديد يبقى قائمًا ببياناته للتحقيق.
+
+**الأسرار:** مفتاح `service_role` لا يُوضع في المستودع ولا في المحادثة؛ التبديل عبر إعدادات المشروع. المفتاح العام `sb_publishable_…` وحده يظهر في الواجهة.
+
+---
+
+## 10. القرارات المطلوبة من المالك قبل التنفيذ
+
+هذه هي البنود التي لا تُحسم آليًا، وكلها تظهر كأرقام في ملف التشخيص:
+
+| # | القرار | يؤثر على |
+|---|---|---|
+| 1 | **حسابات بمخازن متعددة (`1b`)**: الموافقة على الدمج في المخزن المحتفظ به، أم تقسيم الحساب إلى حسابات منفصلة قبل الاستيراد؟ | `warehouse_map`، وكل الأرصدة |
+| 2 | **حسابات بلا قائمة افتراضية (`2b`)**: إنشاء `retail` فارغة (الافتراضي) أم تسمية قائمة موجودة؟ | تغطية الأسعار |
+| 3 | **فجوات الأسعار (`PRICE_GAP`)**: تبقى مرفوضة للبيع، أم يُسمح بتسعيرها بالتكلفة عبر `0003` مع وسم واضح؟ | `4`, `7` |
+| 4 | **أرصدة العملاء والموردين**: تُستورد كأرصدة افتتاحية (`balance`) أم تبدأ من صفر مع أرشيف قديم؟ | `customers.balance`, `suppliers.balance` |
+| 5 | **المخزون بلا تاريخ انتهاء أو بكمية سالبة**: استبعاد (الافتراضي) أم معالجة يدوية قبل الاستيراد؟ | M5 |
+| 6 | **الشرائح السعرية (`3b`)**: هل سعر الوحدة الواحدة كافٍ، أم يلزم إدخال شرائح لاحقًا (المخطط المرجعي لا يمثّلها)؟ | `price_list_items` |
+
+### 10.1 مخطط `migration` (جداول العمل)
+
+`migration.run`, `migration.exceptions`, `migration.warehouse_map`, `migration.product_map`, `migration.product_duplicates`, `migration.unit_map`, `migration.price_list_choice`, `migration.price_row_map`, `migration.batch_map`, `migration.dropped_fields`, `migration.generated_skus`, `migration.unknown_uoms`, `migration.duplicate_barcodes` — كلها خارج `public` وبلا RLS، وتُحذف بعد اعتماد المطابقة (أو تبقى كسجل تدقيق بقرار المالك).
+
+### 10.2 فحوص إضافية مطلوبة قبل الخطوة 1 (لم تُضَف بعد إلى ملف التشخيص)
+
+الملف الحالي لا يقيس ثلاثة أشياء تحدد حجم الاستثناءات؛ تُضاف كقراءات فقط في `preflight-extra.sql`:
+
+1. `inventory` بلا `expiry_date` أو بكمية `<= 0` أو سالبة (عدد، كمية، قيمة، لكل حساب).
+2. `products` بتكرار `upper(btrim(sku))` داخل الحساب، و`sku` الفارغ.
+3. قيم `unit_of_measure` المميزة لكل حساب مع عدد الأصناف (تُبنى منها خريطة §5).
+
+---
+
+## 11. ما لا تفعله هذه الخطة
+
+- لا تنفّذ استيرادًا ولا تنشئ مشروعًا ولا تلمس الإنتاج.
+- لا تغيّر `public/module-pages.js` الذي ما زال يكتب أعمدة المخطط القديم (`product_id/min_qty/unit_price`)؛ إصلاحه بند منفصل بعد القطع.
+- لا تستورد تاريخ الفواتير، ولا تجزئات كلمات المرور، ولا تحوّلات الوحدات غير الموثقة.
+- لا تفترض أن الأرقام مكتملة: كل رقم في §8 يُقاس بعد الاستيراد، وأي فحص أحمر يوقف القطع.
