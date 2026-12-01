@@ -249,6 +249,8 @@ candidate as (
 select * from candidate where rn = 1;
 ```
 
+**تحقق القاعدة:** شُغّل هذا الاستعلام على مخطط `migration` وهمي (PostgreSQL 17 محلي، 2026-12-01) بـ12 حالة: مرجعية تسبق استبدالًا، استبدال عند غياب المرجعية، شريحة الوحدة الواحدة، صف موقوف/منتهي/صفري/لم يبدأ بعد، ترتيب الاستبدال بالأكثر صفوفًا ثم الأصغر `id`، الأحدث صلاحية، `price` بدل `unit_price`، وفجوة بلا سعر — ونجحت كلها. هذا يثبت منطق الترتيب على بيانات وهمية، لا سلوك استيراد حقيقي.
+
 ### 6.3 الصنف بلا سعر بعد الاستيراد
 
 لا يُسعَّر تلقائيًا في الاستيراد. الخيارات المعروضة على المالك في §10:
@@ -397,11 +399,11 @@ select m.tenant_id,
 
 `migration.run`, `migration.exceptions`, `migration.warehouse_map`, `migration.product_map`, `migration.product_duplicates`, `migration.unit_map`, `migration.price_list_choice`, `migration.price_row_map`, `migration.batch_map`, `migration.dropped_fields`, `migration.generated_skus`, `migration.unknown_uoms`, `migration.duplicate_barcodes` — كلها خارج `public` وبلا RLS، وتُحذف بعد اعتماد المطابقة (أو تبقى كسجل تدقيق بقرار المالك).
 
-### 10.2 فحوص إضافية مطلوبة قبل الخطوة 1 (لم تُضَف بعد إلى ملف التشخيص)
+### 10.2 فحوص إضافية مطلوبة قبل الخطوة 1
 
-الملف الحالي لا يقيس ثلاثة أشياء تحدد حجم الاستثناءات؛ تُضاف كقراءات فقط في `preflight-extra.sql`:
+الملف الحالي لا يقيس ثلاثة أشياء تحدد حجم الاستثناءات؛ تُقرأ من [`preflight-extra.sql`](../../supabase/diagnostics/preflight-extra.sql) — SELECT فقط، بلا كتابة:
 
-1. `inventory` بلا `expiry_date` أو بكمية `<= 0` أو سالبة (عدد، كمية، قيمة، لكل حساب).
+1. `inventory` بلا `expiry_date` أو بكمية `<= 0` أو سالبة (عدد، كمية، قيمة، لكل حساب) + عيّنة للمراجعة.
 2. `products` بتكرار `upper(btrim(sku))` داخل الحساب، و`sku` الفارغ.
 3. قيم `unit_of_measure` المميزة لكل حساب مع عدد الأصناف (تُبنى منها خريطة §5).
 
