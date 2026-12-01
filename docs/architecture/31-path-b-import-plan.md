@@ -162,15 +162,23 @@
 - `coalesce(pli.unit_price, pli.price, 0) <= 0`.
 - الصنف مستثنى في §4 (محذوف/غير نشط).
 
-**الترتيب (صف واحد يفوز):**
+**الترتيب المفهومي (صف واحد يفوز، والـSQL أدناه يطبّقه عبر `list_rank`):**
 
 ```
-min_qty := coalesce(pli.min_qty, pli.min_quantity, 1)
-ORDER BY min_qty ASC,                 -- شريحة الكمية 1 أولًا
+-- 1) أولوية القائمة: المرجعية أولًا، ثم قوائم الاستبدال بترتيب §6.2
+ORDER BY list_is_reference DESC,      -- القائمة المرجعية من price_list_choice
+         list_on_retained DESC,       -- ثم قائمة المخزن المحتفظ به
+         list_is_default DESC,        -- ثم الافتراضية
+         list_valid_rows DESC,        -- ثم الأكثر صفوفًا صالحة
+         list_id ASC
+-- 2) داخل القائمة: شريحة الكمية 1 أولًا، ثم الأحدث صلاحية
+         min_qty ASC,
          pli.valid_from DESC NULLS LAST,
          pli.updated_at DESC,
          pli.id DESC
 ```
+
+مفتاح `list_rank` في الاستعلام أدناه يحوّل أولوية القائمة إلى رقم واحد، و`list_rank` **يسبق** كل مفاتيح الصف — فلا يستبدل صفٌّ من قائمة أخرى صفَّ القائمة المرجعية أبدًا، ويُفعَّل الاستبدال فقط إن لم يكن للصنف صف صالح في القائمة المرجعية.
 
 السعر الفعّال = `round(coalesce(pli.unit_price, pli.price), 2)` — `unit_price` أولًا لأنه ما يقرأه كتالوج البيع. `min_price` يبقى `NULL`: لا يُشتق من `cost_price` أو `min_margin_percent`، فهو حد قانوني بشري.
 
@@ -185,22 +193,53 @@ ORDER BY min_qty ASC,                 -- شريحة الكمية 1 أولًا
 
 **استعلام القاعدة (توضيحي، لا يُنفَّذ في هذه المرحلة):**
 
+يفترض أن `migration.price_list_choice` فيه سطر لكل حساب (`tenant_id`, `list_id`) من §6.1، وأن `migration.warehouse_map` فيه `tenant_id` و`retained_warehouse_id` من §7.1.
+
 ```sql
-with candidate as (
+with chosen as (
+  select c.tenant_id, c.list_id, w.retained_warehouse_id
+    from migration.price_list_choice c
+    join migration.warehouse_map w on w.tenant_id = c.tenant_id
+),
+ranked_lists as (
+  select pl.tenant_id,
+         pl.id as list_id,
+         row_number() over (
+           partition by pl.tenant_id
+           order by (pl.id = c.list_id)                        desc,  -- المرجعية أولًا
+                    (pl.warehouse_id = c.retained_warehouse_id) desc, -- ثم المخزن المحتفظ به
+                    coalesce(pl.is_default, false)            desc,  -- ثم الافتراضية
+                    (select count(*)
+                       from migration.price_list_items i
+                      where i.price_list_id = pl.id
+                        and coalesce(i.is_active, true)
+                        and coalesce(i.unit_price, i.price, 0) > 0
+                        and (i.valid_from  is null or i.valid_from  <= current_date)
+                        and (i.valid_until is null or i.valid_until >= current_date)
+                    )                                             desc,  -- ثم الأكثر صفوفًا صالحة
+                    pl.id                                              -- ثم الأصغر id
+         ) as list_rank
+    from migration.price_lists pl
+    join chosen c on c.tenant_id = pl.tenant_id
+   where coalesce(pl.is_active, true)
+),
+candidate as (
   select pli.product_id,
          round(coalesce(pli.unit_price, pli.price), 2) as price,
          coalesce(pli.min_qty, pli.min_quantity, 1)     as min_qty,
          pli.valid_from, pli.updated_at, pli.id,
-         pl.id as list_id,
+         rl.list_id,
+         rl.list_rank,
          row_number() over (
            partition by pli.product_id
-           order by coalesce(pli.min_qty, pli.min_quantity, 1),
+           order by rl.list_rank,                    -- أولوية القائمة تسبق كل مفاتيح الصف
+                    coalesce(pli.min_qty, pli.min_quantity, 1),
                     pli.valid_from desc nulls last,
                     pli.updated_at desc,
                     pli.id desc
          ) as rn
     from migration.price_list_items pli
-    join migration.price_lists pl on pl.id = pli.price_list_id
+    join ranked_lists rl on rl.list_id = pli.price_list_id
    where pli.product_id = any (%s)          -- أصناف الحساب المستوردة
      and coalesce(pli.is_active, true)
      and coalesce(pli.unit_price, pli.price, 0) > 0
