@@ -156,7 +156,7 @@
 
 **نطاق المرشحين:** صفوف القائمة المرجعية أولًا. إن لم يكن للصنف صف فيها، يُبحث في بقية قوائم الحساب النشطة بترتيب: المخزن المحتفظ به، ثم `is_default`، ثم عدد الصفوف، ثم `id` — حتى لا يفقد صنف سعره الوحيد لأنه في قائمة مخزن آخر. المصدر يُسجَّل في `migration.price_row_map.source_list_id`.
 
-**الاختيار لكل صنف لا لكل صف حيّ:** بعد تجميع §4.2 تُنسب صفوف المنتجات المكررة إلى `medicine` واحد، ويُرجَّح صف المنتج الممثِّل (`is_canonical`) قبل مفاتيح الصف **داخل القائمة نفسها**؛ أولوية القائمة (§6.1) تبقى أعلى من ذلك. فإذا كان للمنتج المكرر سعر في قائمة أدنى والمنتج الممثِّل بلا سعر فيها، يُقبل سعر المكرر كبديل مسجَّل بدل إسقاط الصنف.
+**الاختيار لكل صنف لا لكل صف حيّ:** بعد تجميع §4.2 تُنسب صفوف المنتجات المكررة إلى `medicine` واحد عبر `migration.product_map` (صف لكل منتج حيّ: `product_id`، `medicine_id`، `is_canonical`)، ويكون التقسيم في الاستعلام على `medicine_id` لا على `product_id`. ويُرجَّح صف المنتج الممثِّل (`is_canonical`) قبل مفاتيح الصف **داخل القائمة نفسها**؛ أولوية القائمة (§6.1) تبقى أعلى من ذلك. فإذا كان للمنتج المكرر سعر في قائمة أدنى والمنتج الممثِّل بلا سعر فيها، يُقبل سعر المكرر كبديل مسجَّل بدل إسقاط الصنف. ويُسجَّل في `migration.price_row_map` لكل `medicine`: `medicine_id`، `product_id` (المصدر الفعلي)، `list_id`، والسعر — فيُعرف أيّ منتج دفع السعر، وإن كان غير ممثِّل.
 
 **الاستبعاد (قبل الترتيب):**
 
@@ -195,7 +195,7 @@ ORDER BY list_is_reference DESC,      -- القائمة المرجعية من pr
 
 **استعلام القاعدة (توضيحي، لا يُنفَّذ في هذه المرحلة):**
 
-يفترض أن `migration.price_list_choice` فيه سطر لكل حساب (`tenant_id`, `list_id`) من §6.1، وأن `migration.warehouse_map` فيه `tenant_id` و`retained_warehouse_id` من §7.1.
+يفترض أن `migration.price_list_choice` فيه سطر لكل حساب (`tenant_id`, `list_id`) من §6.1، وأن `migration.warehouse_map` فيه `tenant_id` و`retained_warehouse_id` من §7.1، وأن `migration.product_map` فيه صف واحد لكل منتج حيّ (`product_id` واحد لا يتكرر) يشير إلى `medicine_id` الناتج من §4.2 مع `is_canonical`. الأصناف المستثناة في §4 ليست في `product_map`، فلا تدخل المرشحين.
 
 ```sql
 with chosen as (
@@ -225,25 +225,39 @@ ranked_lists as (
     join chosen c on c.tenant_id = pl.tenant_id
    where coalesce(pl.is_active, true)
 ),
+mapped as (
+  -- كل صف منتج حيّ ← الصنف الناتج بعد الدمج (§4.2)؛ الممثِّل وحده is_canonical
+  select pm.tenant_id,
+         pm.product_id,
+         pm.medicine_id,
+         coalesce(pm.is_canonical, false) as is_canonical
+    from migration.product_map pm
+   where pm.tenant_id = %s                  -- حساب التشغيلة الحالية
+),
 candidate as (
-  select pli.product_id,
+  select m.medicine_id,                      -- الوحدة التي يفوز لها صف واحد
+         m.product_id,                       -- المنتج الذي دفع السعر (قد يكون مكررًا)
          round(coalesce(pli.unit_price, pli.price), 2) as price,
          coalesce(pli.min_qty, pli.min_quantity, 1)     as min_qty,
          pli.valid_from, pli.updated_at, pli.id,
          rl.list_id,
          rl.list_rank,
          row_number() over (
-           partition by pli.product_id
-           order by rl.list_rank,                    -- أولوية القائمة تسبق كل مفاتيح الصف
-                    coalesce(pli.min_qty, pli.min_quantity, 1),
+           partition by m.medicine_id            -- لا product_id: المكرران يتنافسان على صنف واحد
+           order by rl.list_rank,                -- 1) أولوية القائمة تسبق كل مفاتيح الصف
+                    m.is_canonical desc,         -- 2) ثم المنتج الممثِّل داخل القائمة نفسها
+                    coalesce(pli.min_qty, pli.min_quantity, 1),  -- 3) شريحة الوحدة
                     pli.valid_from desc nulls last,
                     pli.updated_at desc,
                     pli.id desc
          ) as rn
-    from migration.price_list_items pli
-    join ranked_lists rl on rl.list_id = pli.price_list_id
-   where pli.product_id = any (%s)          -- أصناف الحساب المستوردة
-     and coalesce(pli.is_active, true)
+    from mapped m
+    join migration.price_list_items pli
+      on pli.product_id = m.product_id
+    join ranked_lists rl
+      on rl.list_id = pli.price_list_id
+     and rl.tenant_id = m.tenant_id
+   where coalesce(pli.is_active, true)
      and coalesce(pli.unit_price, pli.price, 0) > 0
      and (pli.valid_from  is null or pli.valid_from  <= current_date)
      and (pli.valid_until is null or pli.valid_until >= current_date)
@@ -251,7 +265,9 @@ candidate as (
 select * from candidate where rn = 1;
 ```
 
-**تحقق القاعدة:** شُغّل هذا الاستعلام على مخطط `migration` وهمي (PostgreSQL 17 محلي، 2026-12-01) بـ12 حالة: مرجعية تسبق استبدالًا، استبدال عند غياب المرجعية، شريحة الوحدة الواحدة، صف موقوف/منتهي/صفري/لم يبدأ بعد، ترتيب الاستبدال بالأكثر صفوفًا ثم الأصغر `id`، الأحدث صلاحية، `price` بدل `unit_price`، وفجوة بلا سعر — ونجحت كلها. هذا يثبت منطق الترتيب على بيانات وهمية، لا سلوك استيراد حقيقي.
+**تحقق القاعدة:** شُغّل هذا الاستعلام على مخطط `migration` وهمي (PostgreSQL محلي، 2026-12-01) بـ12 حالة: مرجعية تسبق استبدالًا، استبدال عند غياب المرجعية، شريحة الوحدة الواحدة، صف موقوف/منتهي/صفري/لم يبدأ بعد، ترتيب الاستبدال بالأكثر صفوفًا ثم الأصغر `id`، الأحدث صلاحية، `price` بدل `unit_price`، وفجوة بلا سعر — ونجحت كلها.
+
+ثم أُعيد التحقق من النسخة المقسّمة على `medicine_id` في نفس اليوم بثلاث حالات من §4.2: منتجان مكرران لصنف واحد سعرهما في قائمتين (فيُقبل سعر المرجعية لأي منتج منهما ويفوز على قائمة الاستبدال)، ومنتجان مكرران في القائمة نفسها (يفوز صف الممثِّل وإن كان سعر المكرر أرخص)، وصنف غائب عن المرجعية (فاز بصف بديل)، وصف موقوف لا يحتسب — والنتيجة صف واحد لكل `medicine`، بلا تكرار. هذا يثبت منطق الترتيب على بيانات وهمية، لا سلوك استيراد حقيقي.
 
 ### 6.3 الصنف بلا سعر بعد الاستيراد
 
@@ -450,7 +466,7 @@ select m.tenant_id,
 3. **الموقع الافتراضي:** المخطط لا ينشئه مع المخزن، فكان أول رصيد يفشل بمفتاح `location_id`. أضيف إنشاؤه إلى خطوة 4.
 4. **الأدوار:** الحسابات المستوردة بعد `0002` تبقى بلا أدوار؛ صار الاستيراد يستدعي `app.seed_tenant_roles` ويتحقق من 10 أدوار لكل حساب.
 5. **الكمية صفر:** لا يمكن تمثيلها كحركة افتتاح (`qty_delta <> 0`)، فصارت تُسجَّل `ZERO_QTY` بلا استيراد وبلا أثر في المجاميع.
-6. **اختيار السعر:** صار صريحًا أنه لكل `medicine` بعد الدمج، وأن صف المنتج الممثِّل يُرجَّح داخل القائمة نفسها (§6.2)، وإلا ضاع سعر أحد المنتجين المكررين.
+6. **اختيار السعر:** صار صريحًا أنه لكل `medicine` بعد الدمج، وأن صف المنتج الممثِّل يُرجَّح داخل القائمة نفسها (§6.2)، وإلا ضاع سعر أحد المنتجين المكررين. واستعلام §6.2 صُحِّح ليطابق ذلك: يبدأ من `migration.product_map` ويقسّم على `medicine_id` بدل `product_id`. النسخة السابقة كانت تقسم على `product_id` فتحسب سطرَي سعر لصنف واحد بعد الدمج.
 7. **نطاق التقارير:** الاستثناءات تُقرأ بـ`run_id`؛ إعادة التشغيل كانت ستضاعف عدّ الفجوات في M7/M8.
 8. **التكرار الآمن:** إدراج التشغيلة `ON CONFLICT DO NOTHING` ثم `SELECT`، وحركة افتتاح واحدة فقط، وعدم إعادة كتابة حالة ضبطها المشغّل.
 
