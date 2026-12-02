@@ -10,6 +10,9 @@
   let items = [];
   let receivedItems = [];
   let grId = null;
+  // وضع rpc لا يملك إيصال مسودة قديمًا؛ التقدّم يُحفظ من نتيجة الدالة نفسها.
+  let rpcMode = false;
+  const rpcReceived = {};
 
   // المسار الجديد خلف العلم stockWritePath = 'rpc'؛ الافتراضي يبقى القديم.
   async function rpcReady() {
@@ -17,6 +20,25 @@
       try { await ensureScreenScript('receipts-rpc.js'); } catch (e) { return false; }
     }
     return Boolean(window.SlamtakReceipts && window.SlamtakReceipts.enabled());
+  }
+
+  // الشاشة تستدعي showNotification في كل إجراء، ولم تكن معرّفة هنا (تعريف محلي
+  // في الشاشات الشقيقة فقط)، فكان كل زر يرمي ReferenceError ويُسقط الواجهة.
+  function showNotification(message, type) {
+    const existing = document.querySelector('.notification');
+    if (existing) existing.remove();
+    const colors = { success: '#16a34a', error: '#dc2626', warning: '#d97706', info: '#2563eb' };
+    const notification = document.createElement('div');
+    notification.className = 'notification';
+    notification.style.cssText = [
+      'position:fixed', 'top:1rem', 'right:1rem', 'padding:0.75rem 1rem',
+      'border-radius:4px', 'color:white', 'font-weight:bold', 'z-index:9999',
+      'background:' + (colors[type] || colors.info),
+      'box-shadow:0 2px 10px rgba(0,0,0,0.2)'
+    ].join(';');
+    notification.textContent = message;
+    document.body.appendChild(notification);
+    setTimeout(function() { try { notification.remove(); } catch (e) {} }, 4000);
   }
 
   function esc(str) {
@@ -88,16 +110,23 @@
         return;
       }
 
-      // جلب إيصالات الاستلام الموجودة
-      const grRes = await client
-        .from('goods_receipts')
-        .select('*,items:goods_receipt_items(*)')
-        .eq('purchase_order_id', poId)
-        .order('created_at', { ascending: false })
-        .limit(10);
+      // في وضع rpc لا استعلام على أعمدة النظام القديم (purchase_order_id/created_at
+      // غير موجودة هناك)، ولا إيصال مسودة: كل صنف يُرحّل بإيصال ذرّي عند استلامه.
+      rpcMode = await rpcReady();
+      if (rpcMode) {
+        receivedItems = [];
+        grId = 'rpc:' + poId;
+      } else {
+        const grRes = await client
+          .from('goods_receipts')
+          .select('*,items:goods_receipt_items(*)')
+          .eq('purchase_order_id', poId)
+          .order('created_at', { ascending: false })
+          .limit(10);
 
-      receivedItems = grRes.data || [];
-      grId = receivedItems.length > 0 ? receivedItems[0].id : null;
+        receivedItems = grRes.data || [];
+        grId = receivedItems.length > 0 ? receivedItems[0].id : null;
+      }
 
       renderPage();
     } catch (e) {
@@ -150,6 +179,7 @@
   }
 
   function getReceivedQty(itemId) {
+    if (rpcMode) return Number(rpcReceived[itemId]) || 0;
     if (!grId) return 0;
     const gr = receivedItems.find(r => r.id === grId);
     if (!gr) return 0;
@@ -536,6 +566,7 @@
           idempotencyKey: 'po-item-' + itemId + '-' + remaining,
           notes: 'استلام صنف من ' + currentPOId
         });
+        rpcReceived[itemId] = (Number(rpcReceived[itemId]) || 0) + remaining;
         showNotification('تم استلام الصنف ✓ ' + (posted.doc_number || ''), 'success');
         await loadPurchaseOrder(currentPOId);
       } catch (err) {

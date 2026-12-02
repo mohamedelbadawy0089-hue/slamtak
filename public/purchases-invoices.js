@@ -395,17 +395,23 @@
         return;
       }
 
-      const grRes = await client
-        .from('goods_receipts')
-        .select('id,status,items:goods_receipt_items(purchase_order_item_id,quantity)')
-        .eq('purchase_order_id', invId);
+      // وضع rpc: لا إيصالات في جداول النظام القديم، فتخطّي استعلامها
+      // (أعمدتها purchase_order_id غير موجودة في المخطط الجديد) واعتبر الباقي كله.
+      const useRpc = Boolean(window.SlamtakReceipts && window.SlamtakReceipts.enabled());
+      let receipts = [];
+      if (!useRpc) {
+        const grRes = await client
+          .from('goods_receipts')
+          .select('id,status,items:goods_receipt_items(purchase_order_item_id,quantity)')
+          .eq('purchase_order_id', invId);
 
-      if (grRes.error) {
-        showNotification('خطأ: ' + (grRes.error.message || 'فشل جلب إيصالات الاستلام'), 'error');
-        return;
+        if (grRes.error) {
+          showNotification('خطأ: ' + (grRes.error.message || 'فشل جلب إيصالات الاستلام'), 'error');
+          return;
+        }
+        receipts = grRes.data || [];
       }
 
-      const receipts = grRes.data || [];
       const receivedQty = {};
       receipts.forEach(function(receipt) {
         (receipt.items || []).forEach(function(row) {
@@ -430,7 +436,7 @@
 
       // مسار المخطط الجديد خلف العلم: إيصال ذرّي واحد عبر app.post_receipt،
       // والرصيد يُحدّث بالـtrigger وحده. المسار القديم يبقى كما هو تحت.
-      if (window.SlamtakReceipts && window.SlamtakReceipts.enabled()) {
+      if (useRpc) {
         try {
           const posted = await window.SlamtakReceipts.receiveInvoice(client, {
             supplierId: po.supplier_id,

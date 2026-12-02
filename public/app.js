@@ -830,7 +830,9 @@ function renderLoading() {
 
 async function render() {
   let path = appPath(location.pathname);
-  const routePath = routes[path];
+  // مسار تفاصيل أمر الشراء ديناميكي (/purchases/orders/<id>) ولا يمكن حصره
+  // في جدول ثابت؛ بلا هذا يُعيد الراوتر المستخدم إلى الرئيسية فلا تُفتح شاشة الاستلام.
+  const routePath = /^\/purchases\/orders\/[^/]+$/.test(path) ? path : routes[path];
   
   // Safety check: ensure routePath is valid before using it
   if (!routePath) {

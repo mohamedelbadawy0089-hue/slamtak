@@ -44,7 +44,7 @@ FROM (VALUES
    (SELECT count(*)::text FROM platform.plans),
    'خطة free وحدها في النسخة الحالية'),
 
-  ('دوال مخطط app', '17',
+  ('دوال مخطط app', '18',
    (SELECT count(*)::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
      WHERE n.nspname = 'app'),
    'دوال السياق + الحركات + الترقيم + التحقق + تخصيص FEFO + حارس الصرف + ترحيل البيع (متعدد الأسطر وغلاف السطر الواحد) + استلام البضاعة'),
