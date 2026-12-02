@@ -55,7 +55,7 @@
         .from('purchase_orders')
         .select(`
           *,
-          supplier:suppliers(id,name,name_ar,code,phone,email)
+          supplier:suppliers(id,name,code,phone,email)
         `)
         .order('created_at', { ascending: false })
         .limit(200);
@@ -380,7 +380,7 @@
     try {
       const poRes = await client
         .from('purchase_orders')
-        .select('id,status,warehouse_id,supplier_id,items:purchase_order_items(id,product_id,quantity,unit_price,discount_percent,product:products(unit_of_measure,sku,barcode))')
+        .select('id,status,warehouse_id,supplier_id,items:purchase_order_items(id,medicine_id,unit_id,quantity,unit_price,discount_percent,batch_number,expiry_date,medicine:medicines(id,sku,trade_name_ar,trade_name_en))')
         .eq('id', invId)
         .single();
 
@@ -395,11 +395,26 @@
         return;
       }
 
-      // وضع rpc: لا إيصالات في جداول النظام القديم، فتخطّي استعلامها
-      // (أعمدتها purchase_order_id غير موجودة في المخطط الجديد) واعتبر الباقي كله.
+      // المستلم يُقرأ من القاعدة في الوضعين: في rpc من الإيصالات المرحّلة
+      // المربوطة بأمر الشراء (goods_receipts.purchase_order_id)، فلا يُستلم
+      // صنف مرتين بعد إعادة تحميل أو استلام جزئي من شاشة أخرى.
       const useRpc = Boolean(window.SlamtakReceipts && window.SlamtakReceipts.enabled());
       let receipts = [];
-      if (!useRpc) {
+      let receivedQty = {};
+
+      if (useRpc) {
+        const grRes = await client
+          .from('goods_receipts')
+          .select('id,status,items:goods_receipt_items(purchase_order_item_id,unit_id,qty,qty_entered)')
+          .eq('purchase_order_id', invId)
+          .eq('status', 'posted');
+
+        if (grRes.error) {
+          showNotification('خطأ: ' + (grRes.error.message || 'فشل جلب إيصالات الاستلام'), 'error');
+          return;
+        }
+        receivedQty = window.SlamtakReceipts.accumulateReceived(grRes.data, po.items);
+      } else {
         const grRes = await client
           .from('goods_receipts')
           .select('id,status,items:goods_receipt_items(purchase_order_item_id,quantity)')
@@ -410,15 +425,13 @@
           return;
         }
         receipts = grRes.data || [];
-      }
-
-      const receivedQty = {};
-      receipts.forEach(function(receipt) {
-        (receipt.items || []).forEach(function(row) {
-          const key = row.purchase_order_item_id;
-          receivedQty[key] = (receivedQty[key] || 0) + (Number(row.quantity) || 0);
+        receipts.forEach(function(receipt) {
+          (receipt.items || []).forEach(function(row) {
+            const key = row.purchase_order_item_id;
+            receivedQty[key] = (receivedQty[key] || 0) + (Number(row.quantity) || 0);
+          });
         });
-      });
+      }
 
       // الباقي لكل صنف، فما استُلم سابقًا لا يُستلم مرتين.
       const pending = (po.items || [])
@@ -441,8 +454,11 @@
           const posted = await window.SlamtakReceipts.receiveInvoice(client, {
             supplierId: po.supplier_id,
             warehouseId: warehouseId,
+            purchaseOrderId: invId,
             rows: pending.map(function (row) { return { item: row.item, quantity: row.remaining }; }),
-            idempotencyKey: 'po-' + invId,
+            // بصمة البنود المتبقية: استلام جزئي ثم استكماله لا يصطدم بالمفتاح نفسه.
+            idempotencyKey: 'po-' + invId + '-' + pending
+              .map(function (row) { return row.item.id + ':' + row.remaining; }).join('|'),
             notes: 'استلام فاتورة ' + invId
           });
           const marked = await client

@@ -1,6 +1,6 @@
 // ============================================================
 // مكدّس محلي لتشغيل شاشتي المشتريات فعليًا في متصفح:
-//   PostgreSQL (المخطط الجديد 0001–0006) + جداول توافق + PostgREST + خادم static.
+//   PostgreSQL (المخطط الجديد 0001–0007) + بذور محلية + PostgREST + خادم static.
 //
 // لا يمسّ أي شيء خارج /tmp. PostgREST هو نفسه المستخدم في الإنتاج، ومعه
 // db-pre-request = app.set_request_context، فسياق الحساب يأتي من الـJWT كما
@@ -85,7 +85,7 @@ async function startPostgres() {
   for (const f of migrations) {
     await db.query(fs.readFileSync(path.join(ROOT, 'supabase/migrations', f), 'utf8'));
   }
-  await db.query(fs.readFileSync(path.join(ROOT, 'supabase/local/compat-legacy-purchasing.sql'), 'utf8'));
+  await db.query(fs.readFileSync(path.join(ROOT, 'supabase/local/compat-legacy-purchasing.sql'), 'utf8')); // بذور محلية فقط: user_warehouses وبيانات الشاشتين
   await db.end();
   return migrations;
 }

@@ -14,7 +14,7 @@
   let rpcMode = false;
   const rpcReceived = {};
 
-  // المسار الجديد خلف العلم stockWritePath = 'rpc'؛ الافتراضي يبقى القديم.
+  // المسار الافتراضي هو rpc (المخطط الجديد)؛ 'legacy' خروج صريح لقاعدة قديمة.
   async function rpcReady() {
     if (!window.SlamtakReceipts) {
       try { await ensureScreenScript('receipts-rpc.js'); } catch (e) { return false; }
@@ -83,15 +83,18 @@
 
     try {
       // جلب أمر الشراء
+      // المخطط الجديد: الصنف medicines لا products، واسم المورّد هو name لا
+      // name_ar، ووحدة الشراء على البند نفسه. لا عمود في هذا الاستعلام إلا وهو
+      // موجود في الهجرات (0001 و0007).
       const poRes = await client
         .from('purchase_orders')
         .select(`
           *,
-          supplier:suppliers(id,name,name_ar,code,phone,email),
+          supplier:suppliers(id,name,code,phone,email),
           items:purchase_order_items(
             *,
-            product:products(id,name,name_ar,scientific_name,barcode,sku,dosage_form,strength,unit_of_measure,
-              min_stock_level,max_stock_level,reorder_point,is_active)
+            medicine:medicines(id,sku,trade_name_ar,trade_name_en,scientific_name,form,strength,is_active,
+              medicine_units(barcode,is_base,unit:units(name)))
           )
         `)
         .eq('id', poId)
@@ -99,7 +102,7 @@
 
       if (poRes.data) {
         currentPO = poRes.data;
-        items = poRes.data.items || [];
+        items = (poRes.data.items || []).map(withProductView);
       } else {
         // لا يُترك الصفحة فارغة: نعرض السبب مع زر رجوع.
         renderLoadError(
@@ -116,6 +119,8 @@
       if (rpcMode) {
         receivedItems = [];
         grId = 'rpc:' + poId;
+        // التقدّم من القاعدة، لا من ذاكرة الصفحة: إعادة التحميل تعيده كما هو.
+        await loadRpcProgress(client, poId);
       } else {
         const grRes = await client
           .from('goods_receipts')
@@ -133,6 +138,54 @@
       console.error('Error loading purchase order:', e);
       renderLoadError('تعذر جلب أمر الشراء', describeError(e), e && (e.code || e.status));
     }
+  }
+
+  // الشاشة تعرض حقول المنتج في الجدول؛ في المخطط الجديد الصنف medicines،
+  // فنبنى منه شكل العرض مرة واحدة بدل تكرار التحويل في كل خلية.
+  function withProductView(item) {
+    const med = item.medicine || {};
+    const units = med.medicine_units || [];
+    const base = units.find(u => u.is_base) || units[0] || {};
+    return Object.assign({}, item, {
+      product: {
+        id: med.id,
+        name: med.trade_name_en || med.trade_name_ar,
+        name_ar: med.trade_name_ar,
+        scientific_name: med.scientific_name,
+        barcode: base.barcode,
+        sku: med.sku,
+        dosage_form: med.form,
+        strength: med.strength,
+        unit_of_measure: (base.unit && base.unit.name) || 'وحدة',
+        is_active: med.is_active,
+      },
+    });
+  }
+
+  // مجموع المستلم لكل بند، من الإيصالات المرحّلة لهذا الأمر.
+  async function loadRpcProgress(client, poId) {
+    Object.keys(rpcReceived).forEach(function (key) { delete rpcReceived[key]; });
+
+    const res = await client
+      .from('goods_receipts')
+      .select('id,doc_number,status,received_at,items:goods_receipt_items(purchase_order_item_id,unit_id,qty,qty_entered)')
+      .eq('purchase_order_id', poId)
+      .eq('status', 'posted')
+      .limit(200);
+
+    if (res.error) {
+      console.error('Error loading receipts progress:', res.error);
+      showNotification('تعذر قراءة الكميات المستلمة: ' + (res.error.message || 'سبب غير معروف'), 'error');
+      return;
+    }
+
+    const totals = window.SlamtakReceipts && window.SlamtakReceipts.accumulateReceived
+      ? window.SlamtakReceipts.accumulateReceived(res.data, items)
+      : {};
+
+    Object.keys(totals).forEach(function (key) {
+      rpcReceived[key] = Number(totals[key]) || 0;
+    });
   }
 
   // رسالة خطأ مقروءة بدل صفحة بيضاء عند فشل الجلب.
@@ -268,10 +321,13 @@
 
     const receivedPct = getReceivedPercentage();
     const isFullyReceived = receivedPct >= 100;
+    // partially_received حالة يكتبها post_receipt بعد أول استلام جزئي؛ بغيرها
+    // تختفي أزرار الاستلام فور حفظ أول صنف.
     const canReceive = !isFullyReceived &&
       (po.status === 'pending' || po.status === 'confirmed' ||
        po.status === 'pending_approval' || po.status === 'approved' ||
-       po.status === 'ordered' || po.status === 'submitted');
+       po.status === 'ordered' || po.status === 'submitted' ||
+       po.status === 'partially_received');
 
     const supplier = po.supplier;
 
@@ -559,15 +615,19 @@
     if (await rpcReady()) {
       try {
         const line = await window.SlamtakReceipts.buildLine(client, item, remaining);
+        // المفتاح يحمل المجموع التراكمي بعد هذا الاستلام: إعادة المحاولة نفسها
+        // لا تُنشئ إيصالًا ثانيًا، واستلام لاحق بمجموع جديد يمرّ.
+        const cumulative = getReceivedQty(itemId) + remaining;
         const posted = await window.SlamtakReceipts.postReceipt(client, {
           supplierId: currentPO.supplier_id,
           warehouseId: currentPO.warehouse_id,
+          purchaseOrderId: currentPOId,
           lines: [line],
-          idempotencyKey: 'po-item-' + itemId + '-' + remaining,
+          idempotencyKey: 'po-item-' + itemId + '-to-' + cumulative,
           notes: 'استلام صنف من ' + currentPOId
         });
-        rpcReceived[itemId] = (Number(rpcReceived[itemId]) || 0) + remaining;
         showNotification('تم استلام الصنف ✓ ' + (posted.doc_number || ''), 'success');
+        // لا زيادة محلية: إعادة التحميل تقرأ المجموع من القاعدة.
         await loadPurchaseOrder(currentPOId);
       } catch (err) {
         showNotification('تعذر الاستلام: ' + ((err && err.message) || err), 'error');

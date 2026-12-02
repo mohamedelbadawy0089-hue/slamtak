@@ -44,11 +44,11 @@ async function setContext(tenant) {
   );
 }
 
-async function callReceipt({ tenant, keys, supplier, warehouse, lines: ls, notes = null }) {
+async function callReceipt({ tenant, keys, supplier, warehouse, lines: ls, purchaseOrder = null, notes = null }) {
   await setContext(tenant);
   return client.query(
-    'select app.post_receipt($1, $2, $3::jsonb, $4, $5) as r',
-    [supplier, warehouse, lines(ls), keys, notes],
+    'select app.post_receipt($1, $2, $3::jsonb, $4, $5, $6) as r',
+    [supplier, warehouse, lines(ls), keys, purchaseOrder, notes],
   );
 }
 
@@ -354,4 +354,169 @@ test('10) تكرار التمرين على حساب ثانٍ: نفس الأرق�
   // متوسط مرجّح: 15 × 5.3333 ≈ 80، لا 15 × 6 = 90 (سياسة آخر تكلفة السابقة).
   assert.ok(Math.abs(first.value - 80) < 0.01, `قيمة الرصيد ${first.value} بعيدة عن 80`);
   assert.equal(first.ledger, 0);
+});
+
+test('11) أمر شراء: البند مربوط والكميات المستلمة تُجمع من القاعدة لا من الجلسة', async (t) => {
+  if (!ready) return t.skip(skipReason);
+
+  const D = {
+    tenant: crypto.randomUUID(),
+    warehouse: crypto.randomUUID(),
+    supplier: crypto.randomUUID(),
+    unit: crypto.randomUUID(),
+  };
+  const po = crypto.randomUUID();
+  const itemA = crypto.randomUUID();
+  const itemB = crypto.randomUUID();
+  const med = crypto.randomUUID();
+
+  // حساب جديد: لا إيصالات سابقة، فالأرقام دقيقة بلا تهيئة عدّادات.
+  await client.query(
+    `insert into tenants (id, slug, name, status) values ($1, $2, $3, 'active')`,
+    [D.tenant, `po-${D.tenant.slice(0, 8)}`, 'حساب أمر الشراء'],
+  );
+  await client.query(
+    `insert into warehouses (tenant_id, id, code, name) values ($1,$2,'MAIN','المخزن الرئيسي')`,
+    [D.tenant, D.warehouse],
+  );
+  await client.query(
+    `insert into storage_locations (tenant_id, id, warehouse_id, code, name, is_default)
+     values ($1, gen_random_uuid(), $2, 'MAIN', 'الافتراضي', true)`,
+    [D.tenant, D.warehouse],
+  );
+  await client.query(
+    `insert into units (tenant_id, id, code, name) values ($1,$2,'box','علبة')`,
+    [D.tenant, D.unit],
+  );
+  await client.query(
+    `insert into medicines (tenant_id, id, sku, trade_name_ar, form, is_active)
+     values ($1,$2,'PO-MED','دواء أمر الشراء','tablet',true)`,
+    [D.tenant, med],
+  );
+  await client.query(
+    `insert into medicine_units (tenant_id, id, medicine_id, unit_id, factor, is_base)
+     values ($1, gen_random_uuid(), $2, $3, 1, true)`,
+    [D.tenant, med, D.unit],
+  );
+  await client.query(
+    `insert into suppliers (tenant_id, id, name, code, is_active) values ($1,$2,'مورد أمر الشراء','PO-SUP',true)`,
+    [D.tenant, D.supplier],
+  );
+  await client.query('select app.seed_tenant_roles($1)', [D.tenant]);
+  await client.query(
+    `insert into user_roles (tenant_id, user_id, role_id)
+     select $1, $2, r.id from roles r where r.tenant_id = $1 and r.code = 'owner'`,
+    [D.tenant, user],
+  );
+  await client.query(
+    `insert into purchase_orders (tenant_id, id, order_number, supplier_id, warehouse_id, status)
+     values ($1,$2,'PO-TEST-1',$3,$4,'pending')`,
+    [D.tenant, po, D.supplier, D.warehouse],
+  );
+  await client.query(
+    `insert into purchase_order_items
+       (tenant_id, id, purchase_order_id, medicine_id, unit_id, quantity, unit_price, batch_number, expiry_date)
+     values ($1,$2,$3,$4,$5,10,5,'B-PO','2028-01-31'),
+            ($1,$6,$3,$4,$5,20,5,'B-PO','2028-01-31')`,
+    [D.tenant, itemA, po, med, D.unit, itemB],
+  );
+
+  const line = (poItem, qty) => ({
+    medicine_id: med, unit_id: D.unit, qty, unit_cost: 5,
+    batch_no: 'B-PO', expiry_date: '2028-01-31', purchase_order_item_id: poItem,
+  });
+  const poStatus = async () => (await client.query(
+    'select status from purchase_orders where tenant_id = $1 and id = $2',
+    [D.tenant, po],
+  )).rows[0].status;
+  const receiptCount = async () => (await client.query(
+    'select count(*)::int n from goods_receipts where tenant_id = $1',
+    [D.tenant],
+  )).rows[0].n;
+
+  // استلام جزئي: الإيصال يُربط بالأمر وبالبند
+  const first = await callReceipt({
+    tenant: D.tenant, keys: 'po-d-1', supplier: D.supplier, warehouse: D.warehouse,
+    purchaseOrder: po, lines: [line(itemA, 6)],
+  });
+  assert.equal(first.rows[0].r.purchase_order_id, po);
+  assert.equal(first.rows[0].r.status, 'posted');
+
+  const linked = await client.query(
+    `select gr.purchase_order_id, gi.purchase_order_item_id
+       from goods_receipts gr
+       join goods_receipt_items gi on gi.tenant_id = gr.tenant_id and gi.receipt_id = gr.id
+      where gr.tenant_id = $1`,
+    [D.tenant],
+  );
+  assert.equal(linked.rows.length, 1);
+  assert.equal(linked.rows[0].purchase_order_id, po);
+  assert.equal(linked.rows[0].purchase_order_item_id, itemA);
+  assert.equal(await poStatus(), 'partially_received');
+
+  // هذا هو استعلام شاشة الاستلام نفسه بعد إعادة تحميل الصفحة
+  const progress = async () => (await client.query(
+    `select gi.purchase_order_item_id poi, sum(gi.qty)::text qty
+       from goods_receipts gr
+       join goods_receipt_items gi on gi.tenant_id = gr.tenant_id and gi.receipt_id = gr.id
+      where gr.tenant_id = $1 and gr.purchase_order_id = $2 and gr.status = 'posted'
+      group by 1
+      order by 1`,
+    [D.tenant, po],
+  )).rows;
+  assert.deepEqual(await progress(), [{ poi: itemA, qty: '6.000' }]);
+
+  // تجاوز المطلوب: 6 + 5 > 10 — يُرفض قبل أي كتابة
+  const before = await receiptCount();
+  const over = await expectError(callReceipt({
+    tenant: D.tenant, keys: 'po-d-2', supplier: D.supplier, warehouse: D.warehouse,
+    purchaseOrder: po, lines: [line(itemA, 5)],
+  }), '23514');
+  assert.match(over.message, /RECEIPT_QTY_EXCEEDS_ORDER/);
+  assert.equal(await receiptCount(), before, 'لا إيصال محجوز عند الرفض');
+  assert.deepEqual(await progress(), [{ poi: itemA, qty: '6.000' }]);
+
+  // استكمال البند الأول (4) ثم الثاني (20): يكتمل الأمر
+  await callReceipt({
+    tenant: D.tenant, keys: 'po-d-3', supplier: D.supplier, warehouse: D.warehouse,
+    purchaseOrder: po, lines: [line(itemA, 4)],
+  });
+  assert.equal(await poStatus(), 'partially_received');
+  await callReceipt({
+    tenant: D.tenant, keys: 'po-d-4', supplier: D.supplier, warehouse: D.warehouse,
+    purchaseOrder: po, lines: [line(itemB, 20)],
+  });
+  assert.equal(await poStatus(), 'received');
+  const totals = (await progress()).sort((a, b) => (a.poi < b.poi ? -1 : 1));
+  const expected = [
+    { poi: itemA, qty: '10.000' },
+    { poi: itemB, qty: '20.000' },
+  ].sort((a, b) => (a.poi < b.poi ? -1 : 1));
+  assert.deepEqual(totals, expected);
+
+  // أمر شراء ممرَّر وبند بلا ربط: مرفوض، وإلا اختل التقدّم
+  await expectError(callReceipt({
+    tenant: D.tenant, keys: 'po-d-5', supplier: D.supplier, warehouse: D.warehouse,
+    purchaseOrder: po,
+    lines: [{ medicine_id: med, unit_id: D.unit, qty: 1, unit_cost: 5, batch_no: 'B-PO', expiry_date: '2028-01-31' }],
+  }), '22023');
+
+  // الشاشة تقرأ بدور التطبيق: RLS تسمح داخل الحساب وتمنع غيره
+  await setContext(D.tenant);
+  await client.query('set role slamtak_app');
+  try {
+    const read = await client.query(
+      `select count(*)::int n from goods_receipts where purchase_order_id = $1 and status = 'posted'`,
+      [po],
+    );
+    assert.equal(read.rows[0].n, 3);
+    await setContext(A.tenant);
+    const foreign = await client.query(
+      'select count(*)::int n from purchase_orders where id = $1',
+      [po],
+    );
+    assert.equal(foreign.rows[0].n, 0, 'حساب آخر لا يرى أمر الشراء');
+  } finally {
+    await client.query('reset role');
+  }
 });
