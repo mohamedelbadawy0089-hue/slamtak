@@ -178,7 +178,7 @@
             <div class="muted" style="font-size:0.85rem;">تاريخ: ${inv.created_at ? new Date(inv.created_at).toLocaleDateString('ar-EG') : '—'}</div>
           </td>
           <td style="padding:0.5rem;">
-            <div style="font-weight:bold;">${supplier ? esc(supplier.name_ar || supplier.name) : '—'}</div>
+            <div style="font-weight:bold;">${supplier ? esc(supplier.name) : '—'}</div>
             <div class="muted" style="font-size:0.85rem;">${supplier ? esc(supplier.code || '') : ''}${supplier ? ' | ' + esc(supplier.phone || '') : ''}</div>
           </td>
           <td style="padding:0.5rem;text-align:center;">
@@ -258,7 +258,7 @@
       const supplier = inv.supplier;
       return (
         (inv.order_number || '').toLowerCase().includes(query.toLowerCase()) ||
-        (supplier && (supplier.name_ar || supplier.name).toLowerCase().includes(query.toLowerCase())) ||
+        (supplier && (supplier.name || '').toLowerCase().includes(query.toLowerCase())) ||
         (supplier && (supplier.code || '').toLowerCase().includes(query.toLowerCase())) ||
         (inv.created_at && new Date(inv.created_at).toLocaleDateString('ar-EG').includes(query))
       );
@@ -338,7 +338,7 @@
             <div style="font-weight:bold;font-size:1rem;color:#667eea;">${esc(inv.order_number || '—')}</div>
           </td>
           <td style="padding:0.5rem;">
-            <div style="font-weight:bold;">${supplier ? esc(supplier.name_ar || supplier.name) : '—'}</div>
+            <div style="font-weight:bold;">${supplier ? esc(supplier.name) : '—'}</div>
           </td>
           <td style="padding:0.5rem;text-align:center;">
             <span class="badge ${statusClass} badge-sm">${statusLabel}</span>

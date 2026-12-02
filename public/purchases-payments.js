@@ -60,7 +60,8 @@
       // جلب المدفوعات
       const payRes = await client
         .from('payments')
-        .select('*,supplier:suppliers(id,name,name_ar,code)')
+        // المخطط الجديد: suppliers.name هو الاسم العربي، وname_ar غير موجود.
+        .select('*,supplier:suppliers(id,name,code)')
         .order('created_at', { ascending: false })
         .limit(200);
 
@@ -69,7 +70,7 @@
       // جلب الموردين
       const supRes = await client
         .from('suppliers')
-        .select('id,name,name_ar,code')
+        .select('id,name,code')
         .eq('is_active', true)
         .order('name')
         .limit(200);
@@ -79,7 +80,7 @@
       // جلب الفواتير المعلقة للدفع
       const invRes = await client
         .from('purchase_orders')
-        .select('*,supplier:suppliers(id,name,name_ar,code)')
+        .select('*,supplier:suppliers(id,name,code)')
         .eq('status', 'received')
         .or('status.eq.partially_received')
         .order('created_at', { ascending: false })
@@ -137,7 +138,7 @@
                 style="padding:0.5rem;border:1px solid #ddd;border-radius:4px;font-size:1rem;min-width:200px;">
                 <option value="">-- اختر مورد --</option>
                 ${suppliers.map(s =>
-                  `<option value="${s.id}">${esc(s.name_ar || s.name)} (${s.code || 'بدون كود'})</option>`
+                  `<option value="${s.id}">${esc(s.name)} (${s.code || 'بدون كود'})</option>`
                 ).join('')}
               </select>
             </div>
@@ -182,7 +183,7 @@
                   ${pendingInvoices.map(inv => `
                     <tr style="border-bottom:1px solid #eee;">
                       <td style="padding:0.5rem;">${esc(inv.order_number || '—')}</td>
-                      <td style="padding:0.5rem;">${inv.supplier ? esc(inv.supplier.name_ar || inv.supplier.name) : '—'}</td>
+                      <td style="padding:0.5rem;">${inv.supplier ? esc(inv.supplier.name) : '—'}</td>
                       <td style="padding:0.5rem;font-weight:bold;text-align:right;color:#d97706;">
                         ${(Number(inv.total_amount) || 0).toFixed(2)} جنيه
                       </td>
@@ -282,7 +283,7 @@
           <td style="padding:0.5rem;text-align:center;color:#667eea;font-weight:bold;">${i + 1}</td>
           <td style="padding:0.5rem;">${p.created_at ? new Date(p.created_at).toLocaleDateString('ar-EG') : '—'}</td>
           <td style="padding:0.5rem;">
-            <div style="font-weight:bold;">${supplier ? esc(supplier.name_ar || supplier.name) : '—'}</div>
+            <div style="font-weight:bold;">${supplier ? esc(supplier.name) : '—'}</div>
             <div class="muted" style="font-size:0.85rem;">${supplier ? esc(supplier.code || '') : ''}</div>
           </td>
           <td style="padding:0.5rem;font-weight:bold;text-align:right;color:#16a34a;">${formatCurrency(p.amount)} جنيه</td>
@@ -411,7 +412,7 @@
               <option value="">-- اختر مورد --</option>
               ${suppliers.map(s =>
                 `<option value="${s.id}" ${paymentData?.supplier_id === s.id ? 'selected' : ''}>
-                  ${esc(s.name_ar || s.name)} (${s.code || 'بدون كود'})
+                  ${esc(s.name)} (${s.code || 'بدون كود'})
                 </option>`
               ).join('')}
             </select>

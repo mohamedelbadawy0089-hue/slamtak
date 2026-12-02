@@ -359,7 +359,7 @@
           </div>
           <div class="card info-card">
             <div class="muted">المورد</div>
-            <div style="font-weight:bold;">${supplier ? esc(supplier.name_ar || supplier.name) : 'غير معروف'}</div>
+            <div style="font-weight:bold;">${supplier ? esc(supplier.name) : 'غير معروف'}</div>
             <div class="muted">${supplier ? esc(supplier.code || '') : ''}</div>
           </div>
           <div class="card info-card">

@@ -59,7 +59,8 @@
       // جلب المرتجعات
       const res = await client
         .from('purchase_order_returns')
-        .select('*,supplier:suppliers(id,name,name_ar,code),returned_items(return_qa_value)')
+        // المخطط الجديد: suppliers.name هو الاسم العربي، وname_ar غير موجود.
+        .select('*,supplier:suppliers(id,name,code),returned_items(return_qa_value)')
         .order('created_at', { ascending: false })
         .limit(200);
 
@@ -68,7 +69,7 @@
       // جلب الموردين
       const supRes = await client
         .from('suppliers')
-        .select('id,name,name_ar,code')
+        .select('id,name,code')
         .eq('is_active', true)
         .order('name')
         .limit(200);
@@ -134,7 +135,7 @@
                 style="padding:0.5rem;border:1px solid #ddd;border-radius:4px;font-size:1rem;">
                 <option value="">-- اختر مورد --</option>
                 ${suppliers.map(s =>
-                  `<option value="${s.id}">${esc(s.name_ar || s.name)} (${s.code || 'بدون كود'})</option>`
+                  `<option value="${s.id}">${esc(s.name)} (${s.code || 'بدون كود'})</option>`
                 ).join('')}
               </select>
             </div>
@@ -254,7 +255,7 @@
           <td style="padding:0.5rem;text-align:center;color:#667eea;font-weight:bold;">${i + 1}</td>
           <td style="padding:0.5rem;">${ret.created_at ? new Date(ret.created_at).toLocaleDateString('ar-EG') : '—'}</td>
           <td style="padding:0.5rem;">
-            <div style="font-weight:bold;">${supplier ? esc(supplier.name_ar || supplier.name) : '—'}</div>
+            <div style="font-weight:bold;">${supplier ? esc(supplier.name) : '—'}</div>
           </td>
           <td style="padding:0.5rem;">${reasonLabel}</td>
           <td style="padding:0.5rem;font-weight:bold;text-align:right;color:#dc2626;">${formatCurrency(ret.total_amount)} جنيه</td>
@@ -285,7 +286,7 @@
       const supplier = r.supplier;
       return (
         (r.number || '').toLowerCase().includes(query.toLowerCase()) ||
-        (supplier && (supplier.name_ar || supplier.name).toLowerCase().includes(query.toLowerCase())) ||
+        (supplier && (supplier.name || '').toLowerCase().includes(query.toLowerCase())) ||
         (supplier && (supplier.code || '').toLowerCase().includes(query.toLowerCase())) ||
         (r.reason || '').toLowerCase().includes(query.toLowerCase()) ||
         (r.notes || '').toLowerCase().includes(query.toLowerCase())
@@ -332,7 +333,7 @@
           <td style="padding:0.5rem;text-align:center;color:#667eea;font-weight:bold;">${i + 1}</td>
           <td style="padding:0.5rem;">${ret.created_at ? new Date(ret.created_at).toLocaleDateString('ar-EG') : '—'}</td>
           <td style="padding:0.5rem;">
-            <div style="font-weight:bold;">${supplier ? esc(supplier.name_ar || supplier.name) : '—'}</div>
+            <div style="font-weight:bold;">${supplier ? esc(supplier.name) : '—'}</div>
           </td>
           <td style="padding:0.5rem;">${reasonLabels[ret.reason] || ret.reason}</td>
           <td style="padding:0.5rem;font-weight:bold;text-align:right;color:#dc2626;">${formatCurrency(ret.total_amount)} جنيه</td>
@@ -382,7 +383,7 @@
               <option value="">-- اختر مورد --</option>
               ${suppliers.map(s =>
                 `<option value="${s.id}" ${returnData?.supplier_id === s.id ? 'selected' : ''}>
-                  ${esc(s.name_ar || s.name)} (${s.code || 'بدون كود'})
+                  ${esc(s.name)} (${s.code || 'بدون كود'})
                 </option>`
               ).join('')}
             </select>

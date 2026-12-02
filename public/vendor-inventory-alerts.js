@@ -180,7 +180,7 @@
           total_amount,
           supplier_id,
           created_at,
-          supplier:suppliers(id,name,name_ar,code,phone,email)
+          supplier:suppliers(id,name,code,phone,email)
         `)
         .neq('status', 'cancelled')
         .order('created_at', { ascending: false })
@@ -202,51 +202,75 @@
     }
   }
 
+  // ===== قراءة الأصناف والمخزون من المخطط الجديد =====
+  // الصنف medicines لا products، والمخزون stock_batches لا inventory. لا عمود
+  // في هذا الاستعلام إلا وهو موجود في الهجرات (0001 و0008).
+  const MEDICINE_SELECT = `
+    id,sku,trade_name_ar,trade_name_en,form,strength,is_active,reorder_point,max_stock_level,
+    medicine_units(barcode,is_base,unit:units(name)),
+    stock_batches(qty_on_hand,unit_cost,status),
+    purchase_order_items(quantity,unit_price,created_at)
+  `;
+
+  // شكل عرض مشترك: الاسم من medicines، والباركود والوحدة من medicine_units،
+  // والكمية المتاحة من stock_batches، والتكلفة من قيمة المخزون لا من عمود.
+  function withMedicineView(med) {
+    const units = med.medicine_units || [];
+    const base = units.find(u => u.is_base) || units[0] || {};
+    const batches = (med.stock_batches || []).filter(b => b.status === 'available');
+    const qtyInStock = batches.reduce((sum, b) => sum + (Number(b.qty_on_hand) || 0), 0);
+    const stockValue = batches.reduce((sum, b) => sum + (Number(b.qty_on_hand) || 0) * (Number(b.unit_cost) || 0), 0);
+    const purchases = (med.purchase_order_items || []).slice().sort((a, b) =>
+      String(b.created_at || '').localeCompare(String(a.created_at || ''))
+    );
+
+    return {
+      product_id: med.id,
+      name: med.trade_name_ar,
+      sku: med.sku,
+      barcode: base.barcode,
+      dosage_form: med.form,
+      strength: med.strength,
+      unit_of_measure: (base.unit && base.unit.name) || 'وحدة',
+      qty_in_stock: qtyInStock,
+      avg_cost: qtyInStock > 0
+        ? stockValue / qtyInStock
+        : Number((purchases[0] || {}).unit_price) || 0,
+      purchases: purchases,
+      reorder_point: Number(med.reorder_point) || 0,
+      max_stock_level: Number(med.max_stock_level) || 0,
+    };
+  }
+
+  async function fetchMedicines(client) {
+    const res = await client
+      .from('medicines')
+      .select(MEDICINE_SELECT)
+      .eq('is_active', true)
+      .limit(2000);
+    if (res.error) throw res.error;
+    return (res.data || []).map(withMedicineView);
+  }
+
   // ===== حساب differed المخزون =====
   async function calculateInventoryVariance() {
     const client = getSupabaseClient();
     if (!client) return;
 
     try {
-      const productsRes = await client
-        .from('products')
-        .select(`
-          *,
-          inventory:inventory(quantity, unit_cost, last_counted_at),
-          purchase_orders:purchase_order_items(quantity, unit_price, created_at)
-        `)
-        .eq('is_active', true)
-        .limit(2000);
+      const medicines = await fetchMedicines(client);
 
-      const products = productsRes.data || [];
-
-      inventoryVarianceData = products.map(product => {
-        const inv = product.inventory?.[0] || null;
-        const qtyInStock = Number(inv?.quantity) || 0;
-        const avgCost = Number(inv?.unit_cost) || Number(product.latest_purchase_price) || 0;
-
-        const purchases = product.purchase_orders || [];
-        const totalPurchased = purchases.reduce((sum, p) => sum + (Number(p.quantity) || 0), 0);
-
+      inventoryVarianceData = medicines.map(med => {
+        const totalPurchased = med.purchases.reduce((sum, p) => sum + (Number(p.quantity) || 0), 0);
         const expectedQty = totalPurchased;
-        const varianceQty = qtyInStock - expectedQty;
-        const varianceValue = varianceQty * avgCost;
+        const varianceQty = med.qty_in_stock - expectedQty;
 
-        return {
-          product_id: product.id,
-          name: product.name_ar || product.name,
-          sku: product.sku,
-          barcode: product.barcode,
-          dosage_form: product.dosage_form,
-          strength: product.strength,
-          unit_of_measure: product.unit_of_measure,
-          qty_in_stock: qtyInStock,
+        return Object.assign({}, med, {
           qty_purchased: totalPurchased,
-          avg_cost: avgCost,
-          variance_qty: varianceQty,
-          variance_value: varianceValue,
           expected_qty: expectedQty,
-        };
+          variance_qty: varianceQty,
+          variance_value: varianceQty * med.avg_cost,
+        });
       }).filter(item => item.qty_in_stock > 0 || item.variance_qty !== 0);
 
     } catch (e) {
@@ -260,25 +284,14 @@
     if (!client) return;
 
     try {
-      const productsRes = await client
-        .from('products')
-        .select(`
-          *,
-          inventory:inventory(quantity, unit_cost, last_counted_at),
-          reorder_point,
-          min_stock_level,
-          max_stock_level
-        `)
-        .eq('is_active', true)
-        .limit(2000);
+      const medicines = await fetchMedicines(client);
 
-      const products = productsRes.data || [];
-
-      lowStockAlerts = products.map(product => {
-        const inv = product.inventory?.[0] || null;
-        const qtyInStock = Number(inv?.quantity) || 0;
-        const reorderPoint = Number(product.reorder_point) || Number(product.min_stock_level) || 0;
-        const maxLevel = Number(product.max_stock_level) || 0;
+      lowStockAlerts = medicines.map(product => {
+        const qtyInStock = product.qty_in_stock;
+        // نقطة إعادة الطلب صارت عمودين على medicines نفسها (هجرة 0008)؛ لا
+        // عمود products.reorder_point ولا جدول reorder_settings في هذا المخطط.
+        const reorderPoint = product.reorder_point;
+        const maxLevel = product.max_stock_level;
 
         let alertLevel = 'normal';
 
@@ -295,8 +308,8 @@
           : (reorderPoint > 0 ? reorderPoint * 2 : 0);
 
         return {
-          product_id: product.id,
-          name: product.name_ar || product.name,
+          product_id: product.product_id,
+          name: product.name,
           sku: product.sku,
           barcode: product.barcode,
           dosage_form: product.dosage_form,
@@ -389,7 +402,7 @@
       if (!vendorMap.has(id)) {
         vendorMap.set(id, {
           id: id,
-          name: order.supplier.name_ar || order.supplier.name,
+          name: order.supplier.name,
           code: order.supplier.code,
           phone: order.supplier.phone,
           email: order.supplier.email,

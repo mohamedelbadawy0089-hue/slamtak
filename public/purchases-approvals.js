@@ -57,7 +57,9 @@
     try {
       const res = await client
         .from('purchase_orders')
-        .select('*,supplier:suppliers(id,name,name_ar,code,phone,email)')
+        // المخطط الجديد: اسم المورّد هو suppliers.name (هو الاسم العربي)، ولا
+        // عمود name_ar. قراءته تُفشل الاستعلام كله بـ42703.
+        .select('*,supplier:suppliers(id,name,code,phone,email)')
         .in('status', ['pending_approval', 'approved', 'rejected'])
         .order('created_at', { ascending: false })
         .limit(500);
@@ -202,7 +204,7 @@
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
               <div>
                 <strong style="color:#92400e;font-size:1.1rem;">${esc(po.order_number || String(po.id).slice(0, 8))}</strong>
-                <span class="muted" style="font-size:0.85rem;margin-left:0.5rem;">${supplier ? esc(supplier.name_ar || supplier.name) : '—'}</span>
+                <span class="muted" style="font-size:0.85rem;margin-left:0.5rem;">${supplier ? esc(supplier.name) : '—'}</span>
               </div>
               <div style="font-size:1.3rem;font-weight:bold;color:#d97706;">${formatCurrency(totalAmount)} جنيه</div>
             </div>
@@ -260,7 +262,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
             <div>
               <strong style="color:#166534;font-size:1.05rem;">${esc(po.order_number || String(po.id).slice(0, 8))}</strong>
-              <span class="muted" style="font-size:0.85rem;margin-left:0.5rem;">${supplier ? esc(supplier.name_ar || supplier.name) : '—'}</span>
+              <span class="muted" style="font-size:0.85rem;margin-left:0.5rem;">${supplier ? esc(supplier.name) : '—'}</span>
             </div>
             <div style="font-size:1.2rem;font-weight:bold;color:#16a34a;">${formatCurrency(totalAmount)} جنيه</div>
           </div>
@@ -294,7 +296,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
             <div>
               <strong style="color:#991b1b;font-size:1.05rem;">${esc(po.order_number || String(po.id).slice(0, 8))}</strong>
-              <span class="muted" style="font-size:0.85rem;margin-left:0.5rem;">${supplier ? esc(supplier.name_ar || supplier.name) : '—'}</span>
+              <span class="muted" style="font-size:0.85rem;margin-left:0.5rem;">${supplier ? esc(supplier.name) : '—'}</span>
             </div>
             <div style="font-size:1.2rem;font-weight:bold;color:#dc2626;">${formatCurrency(totalAmount)} جنيه</div>
           </div>
