@@ -217,6 +217,15 @@ test('2) نفس التشغيلة: لا صف batches جديد والرصيد يت
   assert.equal(s.batches, 1, 'التشغيلة نفسها يجب ألا تتكرر');
   assert.equal(s.qty, 15);
   assert.equal(s.movements, 2);
+
+  // سياسة ADR-027: متوسط مرجّح لا آخر تكلفة. (10×5 + 5×6) ÷ 15 = 5.3333
+  const cost = await client.query(
+    'select unit_cost::text c from stock_batches where tenant_id = $1 and qty_on_hand > 0',
+    [A.tenant],
+  );
+  assert.equal(Number(cost.rows[0].c), 5.3333);
+  // التقريب لأربع منازل: 15 × 5.3333 = 79.9995، أي فرق 0.0005 عن المدفوع.
+  assert.ok(Math.abs(s.value - 80) < 0.01, `قيمة الرصيد ${s.value} بعيدة عن 80`);
 });
 
 test('3) إعادة الإرسال بنفس المفتاح: لا إيصال ثانٍ ولا رصيد مضاعف', async (t) => {
@@ -342,8 +351,7 @@ test('10) تكرار التمرين على حساب ثانٍ: نفس الأرق�
   assert.equal(first.receipts, 2);
   assert.equal(first.movements, 2);
   assert.equal(first.qty, 15);
-  // 15 × 6: الـtrigger يستبدل unit_cost بآخر تكلفة واردة (سياسة «آخر تكلفة»)،
-  // وليست 10×5 + 5×6 لأن الرصيد صف واحد لكل تشغيلة. بند مفتوح في ورقة القرار.
-  assert.equal(first.value, 90);
+  // متوسط مرجّح: 15 × 5.3333 ≈ 80، لا 15 × 6 = 90 (سياسة آخر تكلفة السابقة).
+  assert.ok(Math.abs(first.value - 80) < 0.01, `قيمة الرصيد ${first.value} بعيدة عن 80`);
   assert.equal(first.ledger, 0);
 });

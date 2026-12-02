@@ -380,7 +380,7 @@
     try {
       const poRes = await client
         .from('purchase_orders')
-        .select('id,status,warehouse_id,items:purchase_order_items(id,product_id,quantity,unit_price,discount_percent,product:products(unit_of_measure))')
+        .select('id,status,warehouse_id,supplier_id,items:purchase_order_items(id,product_id,quantity,unit_price,discount_percent,product:products(unit_of_measure,sku,barcode))')
         .eq('id', invId)
         .single();
 
@@ -427,6 +427,34 @@
       }
 
       const warehouseId = session.warehouse_id || po.warehouse_id;
+
+      // مسار المخطط الجديد خلف العلم: إيصال ذرّي واحد عبر app.post_receipt،
+      // والرصيد يُحدّث بالـtrigger وحده. المسار القديم يبقى كما هو تحت.
+      if (window.SlamtakReceipts && window.SlamtakReceipts.enabled()) {
+        try {
+          const posted = await window.SlamtakReceipts.receiveInvoice(client, {
+            supplierId: po.supplier_id,
+            warehouseId: warehouseId,
+            rows: pending.map(function (row) { return { item: row.item, quantity: row.remaining }; }),
+            idempotencyKey: 'po-' + invId,
+            notes: 'استلام فاتورة ' + invId
+          });
+          const marked = await client
+            .from('purchase_orders')
+            .update({ status: 'received', updated_at: new Date().toISOString() })
+            .eq('id', invId);
+          if (marked.error) {
+            showNotification('تم الاستلام ' + (posted.doc_number || '') + '، لكن تعذر تحديث حالة الفاتورة', 'warning');
+          } else {
+            showNotification('تم استلام الفاتورة ✓ ' + (posted.doc_number || ''), 'success');
+          }
+          loadInvoices();
+          return;
+        } catch (err) {
+          showNotification('تعذر الاستلام: ' + ((err && err.message) || err), 'error');
+          return;
+        }
+      }
 
       // أعِد استخدام إيصال مسودة قائم بدل تكديس إيصالات، وإلا أنشئ واحدًا.
       const draft = receipts.find(function(receipt) { return receipt.status === 'draft'; });

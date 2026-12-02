@@ -11,6 +11,14 @@
   let receivedItems = [];
   let grId = null;
 
+  // المسار الجديد خلف العلم stockWritePath = 'rpc'؛ الافتراضي يبقى القديم.
+  async function rpcReady() {
+    if (!window.SlamtakReceipts) {
+      try { await ensureScreenScript('receipts-rpc.js'); } catch (e) { return false; }
+    }
+    return Boolean(window.SlamtakReceipts && window.SlamtakReceipts.enabled());
+  }
+
   function esc(str) {
     if (!str) return '';
     return String(str).replace(/[<>"'&]/g, function(c) {
@@ -443,6 +451,14 @@
 
     showNotification('جارٍ إنشاء إيصال الاستلام...', 'info');
 
+    if (await rpcReady()) {
+      // لا إيصال مسودة في المخطط الجديد: كل صنف يُرحّل بإيصال ذرّي عند استلامه.
+      grId = 'rpc:' + currentPOId;
+      showNotification('الاستلام عبر المخطط الجديد: يُسجَّل الإيصال عند استلام الصنف', 'info');
+      await loadPurchaseOrder(currentPOId);
+      return;
+    }
+
     try {
       // إنشاء إيصال استلام
       const now = new Date().toISOString();
@@ -510,6 +526,24 @@
       return;
     }
 
+    if (await rpcReady()) {
+      try {
+        const line = await window.SlamtakReceipts.buildLine(client, item, remaining);
+        const posted = await window.SlamtakReceipts.postReceipt(client, {
+          supplierId: currentPO.supplier_id,
+          warehouseId: currentPO.warehouse_id,
+          lines: [line],
+          idempotencyKey: 'po-item-' + itemId + '-' + remaining,
+          notes: 'استلام صنف من ' + currentPOId
+        });
+        showNotification('تم استلام الصنف ✓ ' + (posted.doc_number || ''), 'success');
+        await loadPurchaseOrder(currentPOId);
+      } catch (err) {
+        showNotification('تعذر الاستلام: ' + ((err && err.message) || err), 'error');
+      }
+      return;
+    }
+
     // إضافة صنف إلى إيصال الاستلام
     const { error } = await client
       .from('goods_receipt_items')
@@ -537,6 +571,10 @@
   // ===== عرض إيصال الاستلام =====
 
   window.viewGrReceipt = async function(grId) {
+    if (String(grId || '').indexOf('rpc:') === 0) {
+      showNotification('إيصالات المخطط الجديد تُعرض من سجل الحركات، لا من إيصالات النظام القديم.', 'info');
+      return;
+    }
     const session = getCurrentSession();
     if (!session) {
       showNotification('يجب تسجيل الدخول أولاً', 'error');
@@ -685,6 +723,21 @@
       return;
     }
 
+    if (await rpcReady()) {
+      // كل صنف رُحّل بإيصاله؛ تبقى حالة أمر الشراء.
+      const marked = await client
+        .from('purchase_orders')
+        .update({ status: 'received', updated_at: new Date().toISOString() })
+        .eq('id', currentPOId);
+      if (marked.error) {
+        showNotification('خطأ: ' + (marked.error.message || 'فشل تحديث حالة الفاتورة'), 'error');
+        return;
+      }
+      showNotification('تم إغلاق الاستلام', 'success');
+      navigate('/purchases/orders/' + currentPOId);
+      return;
+    }
+
     showNotification('جارٍ تأكيد إصدار الاستلام...', 'info');
 
     try {
@@ -713,6 +766,10 @@
   // ===== طباعة إيصال الاستلام (بديل /api/receipts/:id/print) =====
   // تفتح النافذة فورًا قبل أي await، لأن المتصفح يحجب النوافذ التي تُفتح بعد انتظار غير متزامن.
   window.printGrReceipt = async function(grId) {
+    if (String(grId || '').indexOf('rpc:') === 0) {
+      showNotification('طباعة إيصال المخطط الجديد ستُضاف مع شاشة سجل الحركات.', 'info');
+      return;
+    }
     const win = window.open('', '_blank');
     if (!win) {
       showNotification('المتصفح منع فتح نافذة الطباعة — اسمح بالنوافذ المنبثقة لهذا الموقع', 'error');
