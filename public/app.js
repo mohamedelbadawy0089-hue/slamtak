@@ -1602,16 +1602,30 @@ async function loadSectionData(routePath, title) {
     }
 
     if (routePath === "/purchases/new") {
-      const [supRes, whRes, prodRes] = await Promise.all([
-        (await client.from("suppliers").select("*").order("name").limit(100)),
-        (await client.from("warehouses").select("*").order("name").limit(50)),
-        // العمود unit غير موجود (الصحيح unit_of_measure): كان الاستعلام يفشل 42703
-        // وتبتلعه معالجة الخطأ، فتظهر قائمة الأصناف فارغة ولا يمكن اختيار صنف.
-        (await client.from("products").select("id,name,name_ar,barcode,unit_of_measure").eq("tenant_id", (await getTenantId())).order("name").limit(200))
+      const [supRes, whRes, unitRes] = await Promise.all([
+        (await client.from("suppliers").select("id,name").eq("tenant_id", (await getTenantId())).order("name").limit(100)),
+        (await client.from("warehouses").select("id,name").eq("tenant_id", (await getTenantId())).order("name").limit(50)),
+        // لا products في هذا المخطط: الصنف medicines ووحدة الشراء من medicine_units.
+        // الاستعلام القديم كان يفشل 42703 (unit_of_measure) فتبقى القائمة فارغة.
+        (await client.from("medicine_units")
+          .select("medicine_id,unit_id,is_base,medicine:medicines(id,sku,trade_name_ar,is_active),unit:units(name)")
+          .eq("tenant_id", (await getTenantId())).limit(2000))
       ]);
       const suppliers = supRes.data || [];
       const warehouses = whRes.data || [];
-      const products = prodRes.data || [];
+      const unitRows = (unitRes && !unitRes.error) ? (unitRes.data || []) : [];
+      const productsError = (unitRes && unitRes.error) ? unitRes.error.message : "";
+      // خيار واحد يجمع الصنف ووحدة الشراء (medicine_id|unit_id) كما في قائمة الأسعار
+      const productOptions = unitRows
+        .filter((u) => u.medicine && u.medicine.is_active !== false)
+        .sort((a, b) => String((a.medicine && a.medicine.trade_name_ar) || "")
+          .localeCompare(String((b.medicine && b.medicine.trade_name_ar) || ""), "ar"))
+        .map((u) => {
+          const label = ((u.medicine && u.medicine.trade_name_ar) || "") +
+            (u.medicine && u.medicine.sku ? " (" + u.medicine.sku + ")" : "") +
+            " — " + ((u.unit && u.unit.name) || "وحدة");
+          return `<option value="${u.medicine_id}|${u.unit_id}">${label}</option>`;
+        }).join("");
       body.innerHTML = `
         <div class="card" style="margin-bottom:1rem;">
           <h3>➕ إنشاء فاتورة شراء جديدة</h3>
@@ -1620,7 +1634,7 @@ async function loadSectionData(routePath, title) {
         <form id="purchase-new-form" class="card" style="display:grid;gap:0.75rem;">
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.75rem;">
             <div><label>رقم فاتورة المورد</label><input name="supplier_invoice_number" class="input" placeholder="اختياري" /></div>
-            <div><label>المورد *</label><select name="supplier_id" class="input" required><option value="">اختر المورد</option>${suppliers.map(s=>`<option value="${s.id}">${s.name_ar||s.name}</option>`).join('')}</select></div>
+            <div><label>المورد *</label><select name="supplier_id" class="input" required><option value="">اختر المورد</option>${suppliers.map(s=>`<option value="${s.id}">${s.name}</option>`).join('')}</select></div>
             <div><label>المخزن *</label><select name="warehouse_id" class="input" required><option value="">اختر المخزن</option>${warehouses.map(w=>`<option value="${w.id}">${w.name}</option>`).join('')}</select></div>
             <div><label>تاريخ الفاتورة</label><input type="date" name="invoice_date" class="input" value="${new Date().toISOString().slice(0,10)}" /></div>
             <div><label>تاريخ الاستلام</label><input type="date" name="receipt_date" class="input" value="${new Date().toISOString().slice(0,10)}" /></div>
@@ -1628,6 +1642,8 @@ async function loadSectionData(routePath, title) {
           </div>
           <div class="card" style="background:#f9fafb;">
             <h4>أصناف الفاتورة</h4>
+            ${productsError ? `<p class="muted" style="color:#b91c1c;font-size:0.85rem;">تعذر تحميل الأصناف: ${productsError}</p>` : ""}
+            ${!productsError && !productOptions ? `<p class="muted" style="font-size:0.85rem;">لا توجد أصناف لها وحدة بيع بعد — أضف صنفًا من شاشة الأصناف أولًا.</p>` : ""}
             <div style="overflow-x:auto;">
               <table style="width:100%;border-collapse:collapse;min-width:700px;">
                 <thead><tr style="border-bottom:2px solid #ddd;text-align:right;">
@@ -1641,7 +1657,7 @@ async function loadSectionData(routePath, title) {
                 </tr></thead>
                 <tbody id="purchase-items-body">
                   <tr>
-                    <td style="padding:0.25rem;"><select name="product_id" class="input"><option value="">اختر صنف</option>${products.map(p=>`<option value="${p.id}">${p.name_ar||p.name}</option>`).join('')}</select></td>
+                    <td style="padding:0.25rem;"><select name="product_id" class="input"><option value="">اختر صنف</option>${productOptions}</select></td>
                     <td style="padding:0.25rem;"><input name="quantity" type="number" class="input" value="1" min="0" step="0.01" /></td>
                     <td style="padding:0.25rem;"><input name="unit_price" type="number" class="input" value="0" min="0" step="0.01" /></td>
                     <td style="padding:0.25rem;"><input name="discount" type="number" class="input" value="0" min="0" step="0.01" /></td>
@@ -1711,7 +1727,7 @@ async function loadSectionData(routePath, title) {
         const tbody = document.getElementById('purchase-items-body');
         if (tbody) {
           const row = document.createElement('tr');
-          row.innerHTML = `<td style="padding:0.25rem;"><select name="product_id" class="input"><option value="">اختر صنف</option>${products.map(p=>`<option value="${p.id}">${p.name_ar||p.name}</option>`).join('')}</select></td><td style="padding:0.25rem;"><input name="quantity" type="number" class="input" value="1" min="0" step="0.01" /></td><td style="padding:0.25rem;"><input name="unit_price" type="number" class="input" value="0" min="0" step="0.01" /></td><td style="padding:0.25rem;"><input name="discount" type="number" class="input" value="0" min="0" step="0.01" /></td><td style="padding:0.25rem;"><input name="batch_number" class="input" /></td><td style="padding:0.25rem;"><input name="expiry_date" type="date" class="input" /></td><td style="padding:0.25rem;"><input name="line_total" class="input" readonly value="0" /></td>`;
+          row.innerHTML = `<td style="padding:0.25rem;"><select name="product_id" class="input"><option value="">اختر صنف</option>${productOptions}</select></td><td style="padding:0.25rem;"><input name="quantity" type="number" class="input" value="1" min="0" step="0.01" /></td><td style="padding:0.25rem;"><input name="unit_price" type="number" class="input" value="0" min="0" step="0.01" /></td><td style="padding:0.25rem;"><input name="discount" type="number" class="input" value="0" min="0" step="0.01" /></td><td style="padding:0.25rem;"><input name="batch_number" class="input" /></td><td style="padding:0.25rem;"><input name="expiry_date" type="date" class="input" /></td><td style="padding:0.25rem;"><input name="line_total" class="input" readonly value="0" /></td>`;
           tbody.appendChild(row);
         }
       });
