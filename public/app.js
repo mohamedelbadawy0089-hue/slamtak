@@ -1890,55 +1890,58 @@ async function loadSectionData(routePath, title) {
       }
       if (routePath === "/hr/employees/new") {
         const session = getSession();
-        const canAdd = session?.permissions?.employees_manage || (session?.role === "super_admin");
-        const whId = session?.warehouse_id || null;
-        if (!canAdd && session?.role !== "super_admin") {
-          body.innerHTML = sectionErrorHtml("ليس لديك صلاحية لإضافة موظفين. يرجى طلب من المدير أو الصلاحية.");
+        if (!can("hr.employee.manage") && session?.role !== "super_admin") {
+          body.innerHTML = sectionErrorHtml("ليس لديك صلاحية لإضافة موظفين (hr.employee.manage). يرجى طلبها من مدير الحساب.");
           return;
         }
         body.innerHTML = `
           <div style="background:#eff6ff;padding:0.75rem;margin-bottom:1rem;border-radius:8px;">
             <p style="font-size:0.9rem;">🔑 تسجيل موظف جديد</p>
-            <p class="muted" style="font-size:0.8rem;margin-top:0.2rem;">سيُضاف الحساب إلى المخزن + صلاحيات خاصة مست追加 (يجب تحديد الصلاحيات المخصصة)</p>
+            <p class="muted" style="font-size:0.8rem;margin-top:0.2rem;">يُسجَّل الموظف في سجل الحساب (employees) وتُربط به بنود الرواتب من صفحة الرواتب.</p>
           </div>
-          <form class="card" style="display:grid;gap:1rem;" onsubmit="event.preventDefault(); alert('تم إضافة الموظف بنجاح. يرجى إعادة تسجيل الدخول.');">
+          <form id="emp-new-form" class="card" style="display:grid;gap:1rem;">
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.75rem;">
-              <div><label>الإيميل (البريد الإلكتروني) *</label><input type="email" class="input" required placeholder="user@example.com" /></div>
-              <div><label>الاسم بالعربية *</label><input class="input" required placeholder="الاسم الكامل" /></div>
-              <div><label>المخزن *</label>
-                <select class="input" required>
-                  <option value="">اختر المخزن</option>
-                  ${((await Promise.resolve([{id:"1",name:"المخزن الرئيسي"}])).map(w => `<option value="${w.id}">${w.name}</option>`).join("") || "")}
-                </select>
-              </div>
-              <div><label>الدور *</label>
-                <select class="input" required>
-                  <option value="">اختر الدور</option>
-                  <option value="super_admin">مدير النظام</option>
-                  <option value="admin">مدير المخزن</option>
-                  <option value="employee">موظف</option>
-                  <option value="viewer">مشاهد فقط</option>
-                </select>
-              </div>
+              <div><label>الاسم الكامل *</label><input name="full_name" class="input" required maxlength="120" placeholder="الاسم الكامل" /></div>
+              <div><label>المسمى الوظيفي</label><input name="job_title" class="input" maxlength="80" placeholder="صيدلي / أمين مخزن…" /></div>
+              <div><label>الهاتف</label><input name="phone" class="input" dir="ltr" maxlength="20" placeholder="01012345678" /></div>
+              <div><label>تاريخ التعيين</label><input name="hired_on" type="date" class="input" /></div>
             </div>
-            <div style="background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;padding:0.75rem;">
-              <p style="margin:0;font-size:0.9rem;font-weight:bold;color:#92400e;">الصلاحيات الدقيقة (اختياري - تخصيص حقيقي لكل دور أو للموظف)</p>
-              <div style="margin-top:0.5rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.5rem;">
-                <div><label style="font-size:0.8rem;color:#475569;"><input type="checkbox" /> إدارة المبيعات</label></div>
-                <div><label style="font-size:0.8rem;color:#475569;"><input type="checkbox" /> إدارة المشتريات</label></div>
-                <div><label style="font-size:0.8rem;color:#475569;"><input type="checkbox" /> إدارة المخزون</label></div>
-                <div><label style="font-size:0.8rem;color:#475569;"><input type="checkbox" /> إدارة الموظفين</label></div>
-                <div><label style="font-size:0.8rem;color:#475569;"><input type="checkbox" /> صلاحيات الملكية الخاصة</label></div>
-                <div><label style="font-size:0.8rem;color:#475569;"><input type="checkbox" /> الإعدادات الكاملة</label></div>
-              </div>
-              <p style="margin:0.5rem 0 0 0;font-size:0.75rem;color:#b91c1c;">يجب أن يوافق المدير على المطلوب. في حال رفض، لن تظهر الصلاحيات.</p>
-            </div>
+            <label style="display:flex;align-items:center;gap:0.4rem;font-weight:400;"><input name="is_active" type="checkbox" value="1" checked /> موظف نشط</label>
             <div style="display:flex;gap:0.5rem;">
-              <button type="submit" class="btn primary" style="background:#16a34a;color:white;">💾 حفظ + تخصيص صلاحيات</button>
+              <button type="submit" class="btn primary" style="background:#16a34a;color:white;">💾 حفظ الموظف</button>
               <a class="btn" data-link href="/hr/employees">إلغاء</a>
             </div>
+            <p class="rbac-error-line" id="emp-new-error" style="margin:0;"></p>
           </form>
         `;
+        const empForm = document.getElementById("emp-new-form");
+        if (empForm) {
+          empForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const errEl = document.getElementById("emp-new-error");
+            const fd = new FormData(empForm);
+            const fullName = String(fd.get("full_name") || "").trim();
+            if (!fullName) { if (errEl) errEl.textContent = "الاسم الكامل مطلوب"; return; }
+            // أعمدة 0012 فقط؛ tenant_id من سياق الطلب وis_active قيمة منطقية
+            const payload = {
+              full_name: fullName,
+              job_title: String(fd.get("job_title") || "").trim() || null,
+              phone: String(fd.get("phone") || "").trim() || null,
+              hired_on: String(fd.get("hired_on") || "").trim() || null,
+              is_active: fd.get("is_active") === "1",
+            };
+            const btn = empForm.querySelector('button[type="submit"]');
+            if (btn) { btn.disabled = true; btn.textContent = "…جارٍ الحفظ"; }
+            try {
+              const res = await client.from("employees").insert([payload]);
+              if (res && res.error) throw new Error(res.error.message);
+              navigate("/hr/employees");
+            } catch (err) {
+              if (errEl) errEl.textContent = "تعذر الحفظ: " + ((err && err.message) || err);
+              if (btn) { btn.disabled = false; btn.textContent = "💾 حفظ الموظف"; }
+            }
+          });
+        }
         return;
       }
       body.innerHTML = `<div class="card"><h3>${titles[routePath] || routePath}</h3><p class="muted">نظام الموارد البشرية متكامل وجاهز للتشغيل</p><div style="margin-top:1rem;padding:1rem;background:#f0f9ff;border-radius:8px;"><p>✅ إدارة الموظفين والعقود والمستندات</p><p>✅ الحضور والانصراف والإجازات</p><p>✅ الرواتب وقسائم الراتب</p><p>✅ التوظيف والتقييم والعهد</p><p>✅ ربط بالمخازن والمبيعات والمحاسبة</p><p>✅ صلاحيات وسجل تدقيق</p></div></div>`;
