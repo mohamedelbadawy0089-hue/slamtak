@@ -295,6 +295,39 @@ test('مرتجعة: الرقم من القاعدة والبنود تُقرأ و�
   assert.equal(orphans.rows[0].n, 0);
 });
 
+test('مورّد جديد بحمولة شاشة الموردين يُقبل ويأخذ حسابه من السياق', async (t) => {
+  if (!ready) return t.skip(skipReason);
+
+  await setContext(A.tenant);
+  const created = await asApp(() =>
+    client.query(
+      // الحمولة نفسها التي ترسلها شاشة الموردين: بلا tenant_id
+      `insert into suppliers (id, name, code, phone, email, notes, is_active, created_at)
+       values (gen_random_uuid(), 'مورد جديد', 'SUP-N1', '0100', 'new@example.test', 'ملاحظة', true, now())
+       returning id, tenant_id, notes, created_at`,
+    ),
+  );
+  assert.equal(created.rowCount, 1);
+  assert.equal(created.rows[0].tenant_id, A.tenant, 'tenant_id يأتي من سياق الطلب');
+  assert.equal(created.rows[0].notes, 'ملاحظة');
+  assert.ok(created.rows[0].created_at);
+
+  // تحديث كما في نافذة التعديل
+  const updated = await asApp(() =>
+    client.query('update suppliers set name = $2, notes = $3 where id = $1 returning name', [
+      created.rows[0].id,
+      'مورد معدّل',
+      null,
+    ]),
+  );
+  assert.equal(updated.rows[0].name, 'مورد معدّل');
+
+  // العزل: الحساب الآخر لا يراه
+  await setContext(B.tenant);
+  const hidden = await asApp(() => client.query('select id from suppliers where id = $1', [created.rows[0].id]));
+  assert.equal(hidden.rowCount, 0);
+});
+
 test('لكل حساب تسلسل أرقامه', async (t) => {
   if (!ready) return t.skip(skipReason);
   await setContext(B.tenant);

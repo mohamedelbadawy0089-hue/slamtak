@@ -613,14 +613,25 @@
         document.getElementById('edit-payment-cheque').value.trim() || null : null;
       const notes = (document.getElementById('edit-payment-notes').value || '').trim() || null;
 
-      const { error } = await client.from('payments').update({
+      // النموذج نفسه للإضافة والتعديل، فغياب معرّف التعديل يعني إدراجًا جديدًا.
+      // (كان هذا الفرع تحديثًا دائمًا، فتسجيل دفعة من النافذة لا يكتب شيئًا.)
+      const payload = {
         supplier_id: supplierId,
         amount: amount,
         method: method,
         account_number: accountNumber,
         cheque_number: chequeNumber,
         notes: notes,
-      }).eq('id', editingPaymentId);
+      };
+
+      const { error } = editingPaymentId
+        ? await client.from('payments').update(payload).eq('id', editingPaymentId)
+        : await client.from('payments').insert({
+            ...payload,
+            id: crypto.randomUUID ? crypto.randomUUID() : 'PAY-' + Date.now().toString(36),
+            created_at: new Date().toISOString(),
+            reference_type: 'purchase_order',
+          });
 
       if (error) {
         console.error('Error:', error);
@@ -628,7 +639,7 @@
         return;
       }
 
-      showNotification('تم تحديث الدفعة ✓', 'success');
+      showNotification(editingPaymentId ? 'تم تحديث الدفعة ✓' : 'تم تسجيل الدفعة ✓', 'success');
       closePaymentModal();
       editingPaymentId = null;
       editingPaymentData = null;
@@ -684,8 +695,9 @@
   `;
   document.head.appendChild(style);
 
-  // بدء
-  renderPage();
+  // بدء: الجلب ثم الرسم. renderPage وحدها ترسم بلا مدفوعات ولا موردين،
+  // فيبقى اختيار المورد فارغًا ولا يمكن تسجيل دفعة.
+  loadData();
 
   function navigate(path) {
     if (typeof window.safeNavigate === 'function') {

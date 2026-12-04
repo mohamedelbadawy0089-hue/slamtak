@@ -81,7 +81,8 @@ async function startPostgres() {
   await db.connect();
   // حزمة المخطط الجديد وحدها (20261108…)؛ هجرات النظام القديم تحتاج مخطط auth
   const migrations = fs.readdirSync(path.join(ROOT, 'supabase/migrations'))
-    .filter((f) => f.startsWith('2026110800000') && f.endsWith('.sql')).sort();
+    // البادئة تشمل 00001–00009 وما بعدها (00010…): عدّ الأصفار ليس ثابتًا
+    .filter((f) => f.startsWith('202611080000') && f.endsWith('.sql')).sort();
   for (const f of migrations) {
     await db.query(fs.readFileSync(path.join(ROOT, 'supabase/migrations', f), 'utf8'));
   }

@@ -248,7 +248,9 @@
     tbody.innerHTML = returnsList.map((ret, i) => {
       const supplier = ret.supplier;
       const reasonLabel = reasonLabels[ret.reason] || ret.reason;
-      const statusBadges = statusBadges[ret.status] || '';
+      // لا تُسمَّ الخانة باسم القاموس نفسه: التعريف كان يظلّل نفسه (TDZ) فيسقط
+      // رسم الجدول كله بأول صف.
+      const statusClass = statusBadges[ret.status] || '';
 
       return `
         <tr style="border-bottom:1px solid #eee;">
@@ -261,7 +263,7 @@
           <td style="padding:0.5rem;font-weight:bold;text-align:right;color:#dc2626;">${formatCurrency(ret.total_amount)} جنيه</td>
           <td style="padding:0.5rem;text-align:center;">
             ${ret.status === 'pending' || ret.status === 'pending_approval'
-              ? `<span class="${statusBadges}">${ret.status === 'pending' ? '📝 قيد المراجعة' : '⏳ بانتظار الموافقة'}</span>`
+              ? `<span class="${statusClass}">${ret.status === 'pending' ? '📝 قيد المراجعة' : '⏳ بانتظار الموافقة'}</span>`
               : `<span class="badge badge-success badge-sm">✅ مكتملة</span>`
             }
           </td>
@@ -640,8 +642,9 @@
   `;
   document.head.appendChild(style);
 
-  // بدء
-  renderPage();
+  // بدء: الجلب ثم الرسم. renderPage وحدها ترسم بلا مرتجعات ولا موردين،
+  // فيبقى اختيار المورد فارغًا ولا يمكن تسجيل مرتجعة.
+  loadData();
 
   function showNotification(message, type) {
     const existing = document.querySelector('.notification');

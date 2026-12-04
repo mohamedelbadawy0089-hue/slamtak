@@ -105,7 +105,7 @@
         <tr style="border-bottom:1px solid #eee;">
           <td style="padding:0.5rem;text-align:center;color:#667eea;font-weight:bold;">${i + 1}</td>
           <td style="padding:0.5rem;">
-            <div style="font-weight:bold;font-size:1rem;">${esc(s.name_ar || s.name)}</div>
+            <div style="font-weight:bold;font-size:1rem;">${esc(s.name)}</div>
             <div class="muted" style="font-size:0.85rem;">كود: ${esc(s.code || '—')}</div>
           </td>
           <td style="padding:0.5rem;font-size:0.9rem;">${esc(s.phone || '—')}</td>
@@ -113,8 +113,8 @@
           <td style="padding:0.5rem;text-align:center;">${statusBadge}</td>
           <td style="padding:0.5rem;font-size:0.85rem;color:#666;">${s.created_at ? new Date(s.created_at).toLocaleDateString('ar-EG') : '—'}</td>
           <td style="padding:0.5rem;text-align:center;">
-            <button class="btn small" onclick="editSupplier(${s.id})" style="background:#f59e0b;color:white;">✏️ تعديل</button>
-            <button class="btn small" onclick="toggleSupplierStatus(${s.id}, ${s.is_active})" style="background:${s.is_active ? '#dc2626' : '#16a34a'};color:white;">
+            <button class="btn small" onclick="editSupplier('${s.id}')" style="background:#f59e0b;color:white;">✏️ تعديل</button>
+            <button class="btn small" onclick="toggleSupplierStatus('${s.id}', ${s.is_active})" style="background:${s.is_active ? '#dc2626' : '#16a34a'};color:white;">
               ${s.is_active ? '❌ تعطيل' : '✅ تفعيل'}
             </button>
           </td>
@@ -173,7 +173,7 @@
 
   window.filterSuppliers = function(query) {
     const filtered = suppliers.filter(s =>
-      (s.name_ar || s.name).toLowerCase().includes(query.toLowerCase()) ||
+      (s.name).toLowerCase().includes(query.toLowerCase()) ||
       (s.code || '').toLowerCase().includes(query.toLowerCase()) ||
       (s.phone || '').includes(query)
     );
@@ -201,7 +201,7 @@
         <tr style="border-bottom:1px solid #eee;">
           <td style="padding:0.5rem;text-align:center;color:#667eea;font-weight:bold;">${i + 1}</td>
           <td style="padding:0.5rem;">
-            <div style="font-weight:bold;font-size:1rem;">${esc(s.name_ar || s.name)}</div>
+            <div style="font-weight:bold;font-size:1rem;">${esc(s.name)}</div>
             <div class="muted" style="font-size:0.85rem;">كود: ${esc(s.code || '—')}</div>
           </td>
           <td style="padding:0.5rem;font-size:0.9rem;">${esc(s.phone || '—')}</td>
@@ -209,8 +209,8 @@
           <td style="padding:0.5rem;text-align:center;">${statusBadge}</td>
           <td style="padding:0.5rem;font-size:0.85rem;color:#666;">${s.created_at ? new Date(s.created_at).toLocaleDateString('ar-EG') : '—'}</td>
           <td style="padding:0.5rem;text-align:center;">
-            <button class="btn small" onclick="editSupplier(${s.id})" style="background:#f59e0b;color:white;">✏️ تعديل</button>
-            <button class="btn small" onclick="toggleSupplierStatus(${s.id}, ${s.is_active})" style="background:${s.is_active ? '#dc2626' : '#16a34a'};color:white;">
+            <button class="btn small" onclick="editSupplier('${s.id}')" style="background:#f59e0b;color:white;">✏️ تعديل</button>
+            <button class="btn small" onclick="toggleSupplierStatus('${s.id}', ${s.is_active})" style="background:${s.is_active ? '#dc2626' : '#16a34a'};color:white;">
               ${s.is_active ? '❌ تعطيل' : '✅ تفعيل'}
             </button>
           </td>
@@ -306,7 +306,7 @@
             <label class="form-label" style="font-weight:bold;">اسم المورد <span style="color:red;">*</span></label>
             <input type="text" id="supplier-name" required
               style="width:100%;padding:0.5rem;border:1px solid #ddd;border-radius:4px;font-size:1rem;"
-              value="${isEdit ? esc(supplierData.name_ar || supplierData.name) : ''}" placeholder="اسم المورد">
+              value="${isEdit ? esc(supplierData.name) : ''}" placeholder="اسم المورد">
             <input type="hidden" id="supplier-name-ar">
           </div>
 
@@ -395,7 +395,6 @@
           .from('suppliers')
           .update({
             name: name,
-            name_ar: name,
             code: code || null,
             phone: phone || null,
             email: email || null,
@@ -415,7 +414,6 @@
         const { error } = await client.from('suppliers').insert({
           id: crypto.randomUUID ? crypto.randomUUID() : 'SUP-' + Date.now().toString(36),
           name: name,
-          name_ar: name,
           code: code || null,
           phone: phone || null,
           email: email || null,
