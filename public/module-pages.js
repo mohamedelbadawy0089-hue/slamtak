@@ -3,7 +3,7 @@
 //   /pricing/price-lists        قوائم الأسعار وبنودها (price_lists / price_list_items)
 //   /pricing/promotions         العروض والحملات (promotions) مع الاعتماد والتفعيل
 //   /hr/payroll                 مسيرات الرواتب (payroll_runs) مع الاعتماد والدفع — على مستوى الحساب
-//   /customer-service/tickets   تذاكر خدمة العملاء (customer_service_tickets)
+//   /customer-service/tickets   تذاكر خدمة العملاء (customer_service_tickets) — على مستوى الحساب
 // كل قراءة/كتابة تمر إلى الجداول مباشرة: RLS + سياسات القراءة + مُشغّلات rbac_enforce
 // تفرض الصلاحية على الخادم، والأزرار هنا تُعطّل فقط لتوضيح ما لا يملكه المستخدم.
 // =====================================================================================
@@ -781,15 +781,16 @@ async function mpTickets(body, client) {
     .order("created_at", { ascending: false }).limit(100);
   if (mpTicketFilter.status) q = q.eq("status", mpTicketFilter.status);
 
+  // customers في هذا المخطط بلا name_ar: `name` هو الاسم المعروض (0013)
   const [res, custRes] = await Promise.all([
     q,
-    client.from("customers").select("id,name,name_ar,phone").order("name").limit(200)
+    client.from("customers").select("id,name,phone").order("name").limit(200)
   ]);
   if (res && res.error) throw new Error(res.error.message);
   const tickets = res.data || [];
   const customers = (custRes && !custRes.error) ? (custRes.data || []) : [];
   const custLabel = {};
-  customers.forEach((c) => { custLabel[c.id] = (c.name_ar || c.name || "") + (c.phone ? " — " + c.phone : ""); });
+  customers.forEach((c) => { custLabel[c.id] = (c.name || "") + (c.phone ? " — " + c.phone : ""); });
 
   const rows = tickets.map((t) => {
     const actions = [];
@@ -823,7 +824,7 @@ async function mpTickets(body, client) {
         </select>
       </div>
       <p class="muted" style="font-size:0.85rem;margin:0.5rem 0 0;">
-        التذاكر مرتبطة بالمخزن والعميل. الإنشاء يتطلب <code>customer_service.create</code> وتغيير الحالة يتطلب
+        التذاكر مرتبطة بالحساب والعميل، ورقمها يولّده الخادم. الإنشاء يتطلب <code>customer_service.create</code> وتغيير الحالة يتطلب
         <code>customer_service.update</code> — مفروض على الخادم.
       </p>
     </div>
@@ -833,7 +834,7 @@ async function mpTickets(body, client) {
       <h4 style="margin:0;">➕ تذكرة جديدة</h4>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.75rem;">
         ${mpField("الموضوع *", `<input name="subject" class="input" required maxlength="120" />`)}
-        ${mpField("العميل", `<select name="customer_id" class="input"><option value="">بدون عميل</option>${customers.map((c) => `<option value="${mpEsc(c.id)}">${mpEsc(c.name_ar || c.name)}${c.phone ? " — " + mpEsc(c.phone) : ""}</option>`).join("")}</select>`)}
+        ${mpField("العميل", `<select name="customer_id" class="input"><option value="">بدون عميل</option>${customers.map((c) => `<option value="${mpEsc(c.id)}">${mpEsc(c.name || "")}${c.phone ? " — " + mpEsc(c.phone) : ""}</option>`).join("")}</select>`)}
         ${mpField("التصنيف", `<input name="category" class="input" maxlength="60" placeholder="شكوى تأخير / صنف ناقص…" />`)}
         ${mpField("الأولوية", `<select name="priority" class="input">
             <option value="normal">عادية</option>
@@ -874,12 +875,9 @@ async function mpTickets(body, client) {
       const fd = new FormData(form);
       const subject = String(fd.get("subject") || "").trim();
       if (!subject) return errEl && (errEl.textContent = "الموضوع مطلوب");
-      const number = "T-" + Date.now().toString().slice(-9);
       try {
+        // رقم التذكرة (service_ticket-YYYY-NNNNNN) يولّده مشغّل 0013 في القاعدة
         await mpInsert(client, "customer_service_tickets", {
-          tenant_id: scope.tenant_id,
-          warehouse_id: scope.warehouse_id,
-          ticket_number: number,
           subject,
           description: String(fd.get("description") || "").trim() || null,
           category: String(fd.get("category") || "").trim() || null,
