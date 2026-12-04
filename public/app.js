@@ -1836,13 +1836,11 @@ async function loadSectionData(routePath, title) {
       }
       if (routePath === "/hr/employees") {
         try {
-          const session = getSession();
-          const permitted = session?.permissions && session.permissions.employees_manage;
-          const whFilter = session?.warehouse_id || null;
-          const [empRes, whRes] = await Promise.all([
-            client.from("employees").select("id,employee_number,full_name_ar,department:departments(name,name_ar),job_title:job_titles(title_name_ar),employment_status,hire_date").eq("warehouse_id", whFilter).order("created_at", { ascending: false }).limit(100).catch(() => ({ data: [] })),
-            client.from("warehouses").select("id,name").neq("name", "").limit(0).single().catch(()=>({data:{}}))
-          ]);
+          // أعمدة 0012 الفعلية: الموظف على مستوى الحساب لا المخزن، وبلا
+          // employee_number/departments/job_titles (لا جداول لها في هذا المخطط).
+          const empRes = await client.from("employees")
+            .select("id,full_name,job_title,phone,hired_on,is_active,created_at")
+            .order("full_name").limit(200).catch(() => ({ data: [] }));
           const employees = empRes.data || [];
           body.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
@@ -1850,18 +1848,18 @@ async function loadSectionData(routePath, title) {
               <a class="btn" data-link href="/hr/permissions">⚙️ إدارة الصلاحيات</a>
             </div>
             <div class="card" style="margin-bottom:1rem;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:0.75rem;">
-              <p style="margin:0;font-size:0.95rem;">🔑 هذه الصفحة خاصة بالمدير − تربط الموظفين بالمخزن وتمنح صلاحيات دقيقة</p>
-              <p class="muted" style="margin-top:0.25rem;">يمكنك ربط حساب موظف جديد ومنحه صلاحيات الوصول من المخزن. استخدام صلاحيات دقيق</p>
+              <p style="margin:0;font-size:0.95rem;">🔑 هذه الصفحة خاصة بالمدير − سجل موظفي الحساب وربطه بصلاحيات دقيقة</p>
+              <p class="muted" style="margin-top:0.25rem;">الموظفون على مستوى الحساب لا المخزن، ورواتبهم في صفحة الرواتب.</p>
             </div>
             <button class="btn primary" data-link href="/hr/employees/new">➕ إضافة موظف جديد</button>
             ${employees.length ? `
               <div class="card" style="margin-top:1rem;overflow-x:auto;">
                 <table style="width:100%;border-collapse:collapse;min-width:600px;">
                   <thead><tr style="border-bottom:2px solid #ddd;text-align:right;">
-                    <th style="padding:0.5rem;">رقم الموظف</th>
                     <th style="padding:0.5rem;">الاسم الكامل</th>
-                    <th style="padding:0.5rem;">القسم</th>
                     <th style="padding:0.5rem;">المسمى الوظيفي</th>
+                    <th style="padding:0.5rem;">الهاتف</th>
+                    <th style="padding:0.5rem;">تاريخ التعيين</th>
                     <th style="padding:0.5rem;">الحالة</th>
                     <th style="padding:0.5rem;">الصلاحيات</th>
                     <th style="padding:0.5rem;">تعديل الصلاحيات</th>
@@ -1869,11 +1867,11 @@ async function loadSectionData(routePath, title) {
                   <tbody>
                     ${employees.map(e => `
                       <tr style="border-bottom:1px solid #eee;">
-                        <td style="padding:0.5rem;">${e.employee_number || "—"}</td>
-                        <td style="padding:0.5rem;">${e.full_name_ar || "—"}</td>
-                        <td style="padding:0.5rem;">${e.department?.name_ar || "—"}</td>
+                        <td style="padding:0.5rem;">${e.full_name || "—"}</td>
                         <td style="padding:0.5rem;">${e.job_title || "—"}</td>
-                        <td style="padding:0.5rem;">${e.employment_status === "active" ? "نشط" : (e.employment_status || "—")}</td>
+                        <td style="padding:0.5rem;" dir="ltr">${e.phone || "—"}</td>
+                        <td style="padding:0.5rem;">${e.hired_on || "—"}</td>
+                        <td style="padding:0.5rem;">${e.is_active === false ? "موقوف" : "نشط"}</td>
                         <td style="padding:0.5rem;color:#475569;">يمكنك تعديل الصلاحيات المقترنة</td>
                         <td style="padding:0.5rem;"><a class="btn secondary" data-link href="/hr/permissions?employee=${e.id}">تعديل الصلاحيات</a></td>
                       </tr>
@@ -1881,7 +1879,7 @@ async function loadSectionData(routePath, title) {
                   </tbody>
                 </table>
               </div>
-            ` : sectionEmptyHtml("لا يوجد موظفين مرتبطين بهذا المخزن بعد.")}
+            ` : sectionEmptyHtml("لا يوجد موظفون في هذا الحساب بعد.")}
             <div style="margin-top:1rem;">
               <p></p>
               <p class="muted">تسجيل الدخول → ربط عضو → يجب حساب프로필 재고 관리 →</p>
