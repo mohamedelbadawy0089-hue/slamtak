@@ -106,26 +106,45 @@ function mpNoView(perm, label) {
 // 1) قوائم الأسعار
 // =====================================================================================
 async function mpPriceLists(body, client) {
-  const scope = await mpScope(client);
+  await mpScope(client);
   if (!can("pricing.view")) { body.innerHTML = mpNoView("pricing.view", "قوائم الأسعار"); return; }
   const canCreate = can("pricing.create");
   const canUpdate = can("pricing.update");
   const canDelete = can("pricing.delete");
 
-  const [listsRes, itemsRes, prodRes] = await Promise.all([
-    client.from("price_lists")
-      .select("id,name,name_ar,currency,valid_from,valid_to,status,is_default,created_at")
-      .order("created_at", { ascending: false }).limit(100),
-    client.from("price_list_items").select("price_list_id,product_id,price,min_qty").limit(2000),
-    client.from("products").select("id,name,name_ar,barcode").order("name").limit(200)
+  // المخطط الفعلي (هجرة 0001): price_lists(code,name,is_default) و
+  // price_list_items(medicine_id,unit_id,price,min_price) بوحدة بيع من
+  // medicine_units. أعمدة النظام القديم (العملة والحالة والتواريخ وبنود
+  // الكمية) غير موجودة في هذا المخطط فلا تُقرأ ولا تُكتب.
+  const [listsRes, itemsRes, unitsRes] = await Promise.all([
+    client.from("price_lists").select("id,code,name,is_default").order("name").limit(100),
+    client.from("price_list_items")
+      .select("id,price_list_id,medicine_id,unit_id,price,min_price,medicine:medicines(id,sku,trade_name_ar),unit:units(name)")
+      .limit(2000),
+    client.from("medicine_units")
+      .select("medicine_id,unit_id,is_base,medicine:medicines(id,sku,trade_name_ar,is_active),unit:units(name)")
+      .limit(2000),
   ]);
   if (listsRes && listsRes.error) throw new Error(listsRes.error.message);
+  if (unitsRes && unitsRes.error) throw new Error(unitsRes.error.message);
 
   const lists = listsRes.data || [];
   const items = (itemsRes && !itemsRes.error) ? (itemsRes.data || []) : [];
-  const products = (prodRes && !prodRes.error) ? (prodRes.data || []) : [];
-  const productLabel = {};
-  products.forEach((p) => { productLabel[p.id] = p.name_ar || p.name || p.barcode || String(p.id).slice(0, 8); });
+  const unitRows = unitsRes.data || [];
+
+  // بند السعر يربط الصنف بوحدة بيع من medicine_units: خيار واحد يجمع الاثنين
+  // بقيمة "medicine_id|unit_id"، فلا يحتاج المستخدم إلى اختيار الوحدة منفصلة.
+  const unitOptions = unitRows
+    .filter((u) => u.medicine && u.medicine.is_active !== false)
+    .sort((a, b) => {
+      const an = String((a.medicine && a.medicine.trade_name_ar) || "");
+      const bn = String((b.medicine && b.medicine.trade_name_ar) || "");
+      return an.localeCompare(bn, "ar");
+    })
+    .map((u) => {
+      const label = (u.medicine.trade_name_ar || "") + (u.medicine.sku ? " (" + u.medicine.sku + ")" : "");
+      return `<option value="${mpEsc(u.medicine_id)}|${mpEsc(u.unit_id)}">${mpEsc(label)} — ${mpEsc((u.unit && u.unit.name) || "وحدة")}</option>`;
+    }).join("");
 
   const byList = {};
   items.forEach((it) => {
@@ -133,18 +152,20 @@ async function mpPriceLists(body, client) {
     byList[it.price_list_id].push(it);
   });
 
-  const productOptions = products.length
-    ? products.map((p) => `<option value="${mpEsc(p.id)}">${mpEsc(p.name_ar || p.name)}${p.barcode ? " — " + mpEsc(p.barcode) : ""}</option>`).join("")
-    : "";
-
   const cards = lists.map((l) => {
-    const rows = (byList[l.id] || []).sort((a, b) => Number(a.min_qty) - Number(b.min_qty)).map((it) => `
+    const rows = (byList[l.id] || []).slice().sort((a, b) => {
+      const an = String((a.medicine && a.medicine.trade_name_ar) || "");
+      const bn = String((b.medicine && b.medicine.trade_name_ar) || "");
+      return an.localeCompare(bn, "ar");
+    }).map((it) => `
       <tr>
-        <td style="padding:0.35rem;">${mpEsc(productLabel[it.product_id] || String(it.product_id).slice(0, 8))}</td>
-        <td style="padding:0.35rem;">${mpNum(it.min_qty)}</td>
+        <td style="padding:0.35rem;">${mpEsc((it.medicine && it.medicine.trade_name_ar) || String(it.medicine_id).slice(0, 8))}</td>
+        <td style="padding:0.35rem;" dir="ltr">${mpEsc((it.medicine && it.medicine.sku) || "—")}</td>
+        <td style="padding:0.35rem;">${mpEsc((it.unit && it.unit.name) || "—")}</td>
         <td style="padding:0.35rem;font-weight:600;">${mpNum(it.price)}</td>
+        <td style="padding:0.35rem;">${it.min_price == null ? "—" : mpNum(it.min_price)}</td>
         <td style="padding:0.35rem;">
-          ${canDelete ? `<button class="btn secondary" type="button" data-mp-del-item="${mpEsc(it.product_id)}" data-mp-list="${mpEsc(l.id)}" data-mp-qty="${mpEsc(it.min_qty)}" style="color:#b91c1c;">حذف</button>` : ""}
+          ${canDelete ? `<button class="btn secondary" type="button" data-mp-del-item="${mpEsc(it.id)}" style="color:#b91c1c;">حذف</button>` : ""}
         </td>
       </tr>`).join("");
 
@@ -153,37 +174,36 @@ async function mpPriceLists(body, client) {
         <summary style="cursor:pointer;font-weight:600;">بنود السعر (${(byList[l.id] || []).length})</summary>
         ${(byList[l.id] || []).length ? `
           <div style="overflow-x:auto;margin-top:0.5rem;">
-            <table style="width:100%;border-collapse:collapse;min-width:420px;">
+            <table style="width:100%;border-collapse:collapse;min-width:480px;">
               <thead><tr style="border-bottom:2px solid #e5e7eb;text-align:right;">
-                <th style="padding:0.35rem;">الصنف</th><th style="padding:0.35rem;">أدنى كمية</th><th style="padding:0.35rem;">السعر</th><th></th>
+                <th style="padding:0.35rem;">الصنف</th><th style="padding:0.35rem;">SKU</th><th style="padding:0.35rem;">الوحدة</th>
+                <th style="padding:0.35rem;">السعر</th><th style="padding:0.35rem;">أدنى سعر</th><th></th>
               </tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>` : `<p class="muted" style="font-size:0.85rem;">لا توجد بنود بعد.</p>`}
-        ${canCreate && products.length ? `
+        ${canCreate && unitOptions ? `
           <form data-mp-add-item="${mpEsc(l.id)}" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:flex-end;margin-top:0.5rem;">
-            <div style="flex:1 1 180px;min-width:160px;"><label style="font-size:0.8rem;">الصنف</label>
-              <select name="product_id" class="input" required style="width:100%;"><option value="">اختر الصنف</option>${productOptions}</select></div>
-            <div><label style="font-size:0.8rem;">أدنى كمية</label><input name="min_qty" type="number" min="0.001" step="0.001" value="1" class="input" style="width:100px;" required /></div>
+            <div style="flex:1 1 220px;min-width:180px;"><label style="font-size:0.8rem;">الصنف والوحدة</label>
+              <select name="medicine_unit" class="input" required style="width:100%;"><option value="">اختر الصنف</option>${unitOptions}</select></div>
             <div><label style="font-size:0.8rem;">السعر</label><input name="price" type="number" min="0" step="0.01" class="input" style="width:110px;" required /></div>
+            <div><label style="font-size:0.8rem;">أدنى سعر</label><input name="min_price" type="number" min="0" step="0.01" class="input" style="width:110px;" placeholder="اختياري" /></div>
             <button class="btn" type="submit" style="background:#7c3aed;color:#fff;">➕ إضافة بند</button>
-          </form>` : ""}
+          </form>` : (canCreate ? `<p class="muted" style="font-size:0.8rem;margin-top:0.5rem;">لا توجد أصناف لها وحدة بيع بعد — أضف صنفًا من شاشة الأصناف أولًا.</p>` : "")}
       </details>`;
 
     return `
       <div class="card" style="margin-bottom:0.75rem;">
         <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;align-items:center;">
           <div>
-            <strong>${mpEsc(l.name_ar || l.name)}</strong>
+            <strong>${mpEsc(l.name)}</strong>
             ${l.is_default ? `<span class="rbac-badge" style="margin-inline-start:0.35rem;">افتراضية</span>` : ""}
             <div class="muted" style="font-size:0.8rem;">
-              ${mpEsc(l.currency || "EGP")} · سارية من ${mpDate(l.valid_from)}${l.valid_to ? " حتى " + mpDate(l.valid_to) : ""}
+              الكود: <span dir="ltr">${mpEsc(l.code)}</span>
             </div>
           </div>
           <div style="display:flex;gap:0.35rem;flex-wrap:wrap;align-items:center;">
-            ${mpBadge(l.status)}
-            ${canUpdate && l.status !== "active" ? `<button class="btn secondary" type="button" data-mp-list-status="${mpEsc(l.id)}" data-mp-status="active">تفعيل</button>` : ""}
-            ${canUpdate && l.status !== "archived" ? `<button class="btn secondary" type="button" data-mp-list-status="${mpEsc(l.id)}" data-mp-status="archived">أرشفة</button>` : ""}
+            ${canUpdate && !l.is_default ? `<button class="btn secondary" type="button" data-mp-default="${mpEsc(l.id)}">اجعلها الافتراضية</button>` : ""}
           </div>
         </div>
         ${itemsBlock}
@@ -194,7 +214,7 @@ async function mpPriceLists(body, client) {
     <div class="card" style="margin-bottom:1rem;">
       <h3 style="margin-top:0;">📋 قوائم الأسعار</h3>
       <p class="muted" style="font-size:0.85rem;margin:0;">
-        القائمة تربط الأصناف بأسعار بيع حسب الكمية. تفعيل قائمة أو أرشفتها يتطلب صلاحية <code>pricing.update</code> —
+        القائمة تربط الصنف بوحدة بيع من وحداته بسعر بيع. قائمة واحدة فقط تكون افتراضية لكل حساب —
         والفرض الفعلي في قاعدة البيانات وليس في هذه الصفحة.
       </p>
     </div>
@@ -203,11 +223,9 @@ async function mpPriceLists(body, client) {
     <form id="mp-pricelist-form" class="card" style="display:grid;gap:0.75rem;margin-bottom:1rem;">
       <h4 style="margin:0;">➕ قائمة أسعار جديدة</h4>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0.75rem;">
-        ${mpField("الاسم *", `<input name="name" class="input" required maxlength="80" />`)}
-        ${mpField("الاسم المعروض (عربي)", `<input name="name_ar" class="input" maxlength="120" />`)}
-        ${mpField("العملة", `<input name="currency" class="input" value="EGP" maxlength="3" dir="ltr" />`)}
-        ${mpField("سارية من *", `<input name="valid_from" type="date" class="input" value="${mpToday()}" required />`)}
-        ${mpField("سارية حتى", `<input name="valid_to" type="date" class="input" />`)}
+        ${mpField("الكود *", `<input name="code" class="input" required maxlength="40" dir="ltr" placeholder="retail" />`, "فريد داخل الحساب")}
+        ${mpField("الاسم *", `<input name="name" class="input" required maxlength="80" placeholder="قائمة البيع" />`)}
+        ${mpField("افتراضية", `<label style="display:flex;align-items:center;gap:0.4rem;font-weight:400;"><input name="is_default" type="checkbox" value="1" /> اجعلها القائمة الافتراضية</label>`)}
       </div>
       <div><button class="btn" type="submit" style="background:#7c3aed;color:#fff;">💾 حفظ القائمة</button></div>
       <p class="rbac-error-line" id="mp-pricelist-error" style="margin:0;"></p>
@@ -222,26 +240,18 @@ async function mpPriceLists(body, client) {
       e.preventDefault();
       const errEl = document.getElementById("mp-pricelist-error");
       const fd = new FormData(form);
+      const code = String(fd.get("code") || "").trim().toLowerCase();
       const name = String(fd.get("name") || "").trim();
-      const validFrom = String(fd.get("valid_from") || "");
-      const validTo = String(fd.get("valid_to") || "");
+      const makeDefault = fd.get("is_default") === "1";
+      if (!code) return errEl && (errEl.textContent = "الكود مطلوب");
       if (!name) return errEl && (errEl.textContent = "الاسم مطلوب");
-      if (!validFrom) return errEl && (errEl.textContent = "تاريخ بداية السريان مطلوب");
-      if (validTo && validTo < validFrom) return errEl && (errEl.textContent = "تاريخ النهاية يجب أن يكون بعد البداية");
       try {
-        await mpInsert(client, "price_lists", {
-          tenant_id: scope.tenant_id,
-          warehouse_id: scope.warehouse_id,
-          name,
-          name_ar: String(fd.get("name_ar") || "").trim() || name,
-          currency: String(fd.get("currency") || "EGP").trim().toUpperCase() || "EGP",
-          valid_from: validFrom,
-          valid_to: validTo || null,
-          status: "draft",
-          // price_type NOT NULL ومقيّد بـ(base|contract|customer_special|quantity_tier)
-          price_type: "base",
-          created_by: scope.user_id || null
-        });
+        // فهرس فريد يسمح بقائمة افتراضية واحدة: نُنزل غيرها أولًا.
+        if (makeDefault) {
+          const cleared = await client.from("price_lists").update({ is_default: false }).eq("is_default", true);
+          if (cleared && cleared.error) throw new Error(cleared.error.message);
+        }
+        await mpInsert(client, "price_lists", { code, name, is_default: makeDefault });
         await mpPriceLists(body, client);
       } catch (err) {
         if (errEl) errEl.textContent = "تعذر الحفظ: " + ((err && err.message) || err);
@@ -249,15 +259,16 @@ async function mpPriceLists(body, client) {
     });
   }
 
-  body.querySelectorAll("[data-mp-list-status]").forEach((btn) => {
+  body.querySelectorAll("[data-mp-default]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-mp-default");
       try {
-        await mpPatch(client, "price_lists", btn.getAttribute("data-mp-list-status"), {
-          status: btn.getAttribute("data-mp-status")
-        });
+        const cleared = await client.from("price_lists").update({ is_default: false }).eq("is_default", true).neq("id", id);
+        if (cleared && cleared.error) throw new Error(cleared.error.message);
+        await mpPatch(client, "price_lists", id, { is_default: true });
         await mpPriceLists(body, client);
       } catch (err) {
-        alert("تعذر تغيير حالة القائمة: " + ((err && err.message) || err));
+        alert("تعذر تعيين القائمة الافتراضية: " + ((err && err.message) || err));
       }
     });
   });
@@ -266,20 +277,23 @@ async function mpPriceLists(body, client) {
     f.addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(f);
-      const productId = String(fd.get("product_id") || "");
+      const pair = String(fd.get("medicine_unit") || "").split("|");
+      const medicineId = pair[0] || "";
+      const unitId = pair[1] || "";
       const price = Number(fd.get("price"));
-      const minQty = Number(fd.get("min_qty") || 1);
-      if (!productId) return alert("اختر الصنف");
+      const minRaw = String(fd.get("min_price") || "").trim();
+      const minPrice = minRaw === "" ? null : Number(minRaw);
+      if (!medicineId || !unitId) return alert("اختر الصنف");
       if (!Number.isFinite(price) || price < 0) return alert("السعر غير صحيح");
-      if (!Number.isFinite(minQty) || minQty <= 0) return alert("أدنى كمية يجب أن تكون أكبر من صفر");
+      if (minPrice !== null && (!Number.isFinite(minPrice) || minPrice < 0)) return alert("أدنى سعر غير صحيح");
+      if (minPrice !== null && price < minPrice) return alert("السعر يجب ألا يقل عن أدنى سعر");
       try {
         await mpInsert(client, "price_list_items", {
           price_list_id: f.getAttribute("data-mp-add-item"),
-          product_id: productId,
+          medicine_id: medicineId,
+          unit_id: unitId,
           price,
-          // unit_price NOT NULL بلا قيمة افتراضية — تُسجَّل بقيمة البيع نفسها
-          unit_price: price,
-          min_qty: minQty
+          min_price: minPrice,
         });
         await mpPriceLists(body, client);
       } catch (err) {
@@ -290,12 +304,10 @@ async function mpPriceLists(body, client) {
 
   body.querySelectorAll("[data-mp-del-item]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("حذف بند السعر لهذا الصنف؟")) return;
+      if (!confirm("حذف بند السعر هذا؟")) return;
       try {
         const res = await client.from("price_list_items").delete()
-          .eq("price_list_id", btn.getAttribute("data-mp-list"))
-          .eq("product_id", btn.getAttribute("data-mp-del-item"))
-          .eq("min_qty", Number(btn.getAttribute("data-mp-qty")));
+          .eq("id", btn.getAttribute("data-mp-del-item"));
         if (res && res.error) throw new Error(res.error.message);
         await mpPriceLists(body, client);
       } catch (err) {
