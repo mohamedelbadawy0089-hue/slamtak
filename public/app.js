@@ -1782,21 +1782,28 @@ async function loadSectionData(routePath, title) {
 
     // نظام الموارد البشرية HRM
     if (routePath.indexOf("/hr") === 0) {
+      // أقسام HR في مكان واحد: الشريط الفرعي وبطاقات اللوحة يقرآن نفس القائمة،
+      // والرابط يُعرض فقط لشاشة لها جدول فعلي في 20261108 (employees، payroll).
+      const HR_DISABLED_NOTE = "قيد الإنشاء — لا جدول لها في قاعدة البيانات بعد";
+      const hrSections = [
+        { href: "/hr/employees", icon: "👥", nav: "الموظفين", title: "إدارة الموظفين", desc: "سجل موظفي الحساب وربطه بالصلاحيات" },
+        { href: "/hr/payroll", icon: "💰", nav: "الرواتب", title: "الرواتب والمرتبات", desc: "مسيرات الرواتب والبدلات والخصومات والتسويات" },
+        { icon: "⏰", nav: "الحضور والانصراف", title: "الحضور والانصراف", desc: "تسجيل الحضور، التأخير، العمل الإضافي، الورديات" },
+        { icon: "🌴", nav: "الإجازات", title: "الإجازات والأذونات", desc: "طلبات الإجازة، الأرصدة، الموافقات" },
+        { icon: "🎯", nav: "التوظيف", title: "التوظيف", desc: "الوظائف الشاغرة، المرشحون، المقابلات" },
+        { icon: "⭐", nav: "التقييم", title: "تقييم الأداء", desc: "الأهداف، التقييم، التطوير" },
+        { icon: "💼", nav: "العهد", title: "العهد والأجهزة", desc: "تسليم واستلام العهد" },
+        { icon: "🏢", nav: "الأقسام", title: "التنظيم الإداري", desc: "الشركات، الأقسام، المسميات الوظيفية" },
+      ];
       if (routePath !== "/hr" && routePath !== "/hr/dashboard") {
         const hrNav = `
           <nav class="app-subnav" aria-label="أقسام الموارد البشرية" style="margin-bottom:1rem;">
             <a href="/hr" data-link class="nav-link">🏠 الرئيسية</a>
             <a href="/hr/dashboard" data-link class="nav-link">📊 لوحة التحكم</a>
-            <a href="/hr/employees" data-link class="nav-link">👥 الموظفين</a>
+            ${hrSections.map((s) => (s.href
+              ? `<a href="${s.href}" data-link class="nav-link">${s.icon} ${s.nav}</a>`
+              : `<span class="nav-link" aria-disabled="true" title="${HR_DISABLED_NOTE}" style="opacity:.5;cursor:not-allowed;">${s.icon} ${s.nav} 🚧</span>`)).join("")}
             <a href="/hr/employees/new" data-link class="nav-link">➕ إضافة موظف</a>
-            <a href="/hr/departments" data-link class="nav-link">🏢 الأقسام</a>
-            <a href="/hr/attendance" data-link class="nav-link">⏰ الحضور والانصراف</a>
-            <a href="/hr/leaves" data-link class="nav-link">🌴 الإجازات</a>
-            <a href="/hr/payroll" data-link class="nav-link">💰 الرواتب</a>
-            <a href="/hr/recruitment" data-link class="nav-link">🎯 التوظيف</a>
-            <a href="/hr/performance" data-link class="nav-link">⭐ التقييم</a>
-            <a href="/hr/assets" data-link class="nav-link">💼 العهد</a>
-            <a href="/hr/settings" data-link class="nav-link">⚙️ الإعدادات</a>
           </nav>`;
         body.insertAdjacentHTML('beforebegin', hrNav);
       }
@@ -1816,18 +1823,6 @@ async function loadSectionData(routePath, title) {
             countOf("payroll_runs"),
             countOf("payroll_runs", (q) => q.in("status", ["draft", "pending_approval"]))
           ]);
-          // روابط فقط للشاشات التي لها جداول فعلية (employees وpayroll)؛ البقية
-          // تعلن حالتها في مكانها بدل إرسال المستخدم إلى صفحة قيد الإعداد.
-          const hrCards = [
-            { href: "/hr/employees", icon: "👥", title: "إدارة الموظفين", desc: "سجل موظفي الحساب وربطه بالصلاحيات" },
-            { href: "/hr/payroll", icon: "💰", title: "الرواتب والمرتبات", desc: "مسيرات الرواتب والبدلات والخصومات والتسويات" },
-            { icon: "⏰", title: "الحضور والانصراف", desc: "تسجيل الحضور، التأخير، العمل الإضافي، الورديات" },
-            { icon: "🌴", title: "الإجازات والأذونات", desc: "طلبات الإجازة، الأرصدة، الموافقات" },
-            { icon: "🎯", title: "التوظيف", desc: "الوظائف الشاغرة، المرشحون، المقابلات" },
-            { icon: "⭐", title: "تقييم الأداء", desc: "الأهداف، التقييم، التطوير" },
-            { icon: "💼", title: "العهد والأجهزة", desc: "تسليم واستلام العهد" },
-            { icon: "🏢", title: "التنظيم الإداري", desc: "الشركات، الأقسام، المسميات الوظيفية" },
-          ];
           body.innerHTML = `
             <div style="background:linear-gradient(135deg,#667eea,#764ba2);color:white;padding:1.5rem;margin-bottom:1rem;text-align:center;border-radius:12px;">
               <h2 style="margin:0;">👥 نظام الموارد البشرية HRM متكامل</h2>
@@ -1840,9 +1835,9 @@ async function loadSectionData(routePath, title) {
               <div class="card" style="text-align:center;background:#fef3c7;"><h3 style="color:#f59e0b;">${openRunsRes}</h3><p class="muted">مسيرات غير معتمدة</p></div>
             </div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1rem;margin-bottom:1rem;">
-              ${hrCards.map((c) => (c.href
+              ${hrSections.map((c) => (c.href
                 ? `<a class="card link-card" data-link href="${c.href}"><h3>${c.icon} ${c.title}</h3><p class="muted">${c.desc}</p></a>`
-                : `<div class="card" style="opacity:0.65;"><h3>${c.icon} ${c.title}</h3><p class="muted">${c.desc}</p><span style="font-size:0.8rem;color:#b45309;">🚧 قيد الإنشاء — لا جدول لها في قاعدة البيانات بعد</span></div>`)).join("")}
+                : `<div class="card" style="opacity:0.65;"><h3>${c.icon} ${c.title}</h3><p class="muted">${c.desc}</p><span style="font-size:0.8rem;color:#b45309;">🚧 ${HR_DISABLED_NOTE}</span></div>`)).join("")}
             </div>
           `;
         } catch (e) {
