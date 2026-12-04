@@ -3947,6 +3947,57 @@ let teamState = { members: [], roles: [], catalog: [], editingId: null, flash: "
 // دوال RBAC على الخادم (rbac_my_context/team_upsert_member) غير موجودة في
 // قاعدة 20261108؛ كانت الأزرار تنادي دوال غير معرّفة فترمي ReferenceError.
 // نعلن الحالة في الصفحة بدل الخطأ الصامت.
+// قائمة الفريق من الجداول الفعلية (لا team_list): العضوية + المستخدم + الدور
+// + الصلاحيات الإضافية. ثلاث استعلامات لأن user_roles وuser_permission_overrides
+// مرتبطتان بـusers لا بـtenant_memberships، فلا يضمّنهما PostgREST في استعلام واحد.
+async function loadTeamMembers(client, warehouseId) {
+  try {
+    const [memRes, roleRes, overRes] = await Promise.all([
+      client.from("tenant_memberships")
+        // علاقتان إلى users (العضو وinvited_by)، فالتضمين يحتاج تسمية القيد
+        .select("user_id,status,joined_at,user:users!tenant_memberships_user_id_fkey(id,full_name,email)")
+        .eq("warehouse_id", warehouseId).order("joined_at"),
+      client.from("user_roles").select("user_id,role:roles(code,name)"),
+      client.from("user_permission_overrides").select("user_id,permission,effect").eq("effect", "allow"),
+    ]);
+    if (memRes && memRes.error) return { members: [], error: memRes.error.message };
+
+    const roleOf = {};
+    ((roleRes && roleRes.data) || []).forEach((r) => {
+      if (!r || !r.user_id || roleOf[r.user_id] || !r.role) return;
+      roleOf[r.user_id] = { code: r.role.code || "", name: r.role.name || r.role.code || "" };
+    });
+    const permsOf = {};
+    ((overRes && overRes.data) || []).forEach((o) => {
+      if (!o || !o.user_id || !o.permission) return;
+      if (!permsOf[o.user_id]) permsOf[o.user_id] = {};
+      permsOf[o.user_id][o.permission] = true;
+    });
+
+    const members = ((memRes && memRes.data) || []).map((m) => {
+      const u = m.user || {};
+      const role = roleOf[m.user_id] || null;
+      return {
+        user_id: m.user_id,
+        full_name: u.full_name || "",
+        email: u.email || "",
+        username: "",
+        role_name: role ? role.name : "",
+        role_code: role ? role.code : "",
+        permissions: permsOf[m.user_id] || {},
+        is_active: m.status !== "suspended",
+        status: m.status || "",
+        joined_at: m.joined_at || "",
+      };
+    });
+    const warn = (roleRes && roleRes.error) ? ("تعذر قراءة الأدوار: " + roleRes.error.message)
+      : ((overRes && overRes.error) ? ("تعذر قراءة الصلاحيات الإضافية: " + overRes.error.message) : "");
+    return { members, error: warn };
+  } catch (e) {
+    return { members: [], error: (e && e.message) || String(e) };
+  }
+}
+
 function rbacUnavailable(kind) {
   const msg = kind === "toggle"
     ? "تعليق أو تفعيل العضو غير متاح: يحتاج الدالة team_upsert_member وهي غير موجودة في قاعدة البيانات الحالية."
@@ -3987,19 +4038,14 @@ async function loadTeamSection(body, client) {
   let membersError = "";
 
   try {
-    const [m, r, p] = await Promise.all([
-      client.rpc("team_list", { p_warehouse: warehouseId }),
-      // الأعمدة الفعلية: roles(code,name) وpermissions(code,module,description)
+    // الأعمدة الفعلية: roles(code,name) وpermissions(code,module,description)
+    const [teamLoad, r, p] = await Promise.all([
+      loadTeamMembers(client, warehouseId),
       client.from("roles").select("id,code,name").order("name"),
       client.from("permissions").select("code,module,description").order("module"),
     ]);
-    // غياب team_list لا يمنع عرض الأدوار والصلاحيات، فيُعلن كتنبيه لا كصفحة خطأ
-    if (m && m.error) {
-      membersError = (m.error.code === "PGRST202" || /team_list/.test(m.error.message || ""))
-        ? "قائمة الأعضاء تحتاج الدالة team_list وهي غير موجودة في قاعدة البيانات الحالية."
-        : m.error.message;
-    }
-    members = (m && Array.isArray(m.data)) ? m.data : [];
+    members = teamLoad.members || [];
+    membersError = teamLoad.error || "";
     if (r && r.error) loadError = r.error.message;
     if (p && p.error) loadError = p.error.message;
     roles = (r && Array.isArray(r.data)) ? r.data : [];
@@ -4182,13 +4228,8 @@ async function loadTeamSection(body, client) {
 async function saveTeamMember(client, warehouseId, editing, body) {
   const emailEl = document.getElementById("team-email");
   const roleEl = document.getElementById("team-role");
-  const email = editing ? (editing.email || "") : (emailEl ? emailEl.value.trim() : "");
-
-  if (!email) {
-    teamState.flash = "أدخل البريد الإلكتروني للحساب أولاً.";
-    loadTeamSection(body, client);
-    return;
-  }
+  const email = editing ? (editing.email || "") : (emailEl ? emailEl.value.trim().toLowerCase() : "");
+  const roleCode = roleEl ? roleEl.value : "";
 
   const permissions = {};
   if (typeof body.querySelectorAll === "function") {
@@ -4197,18 +4238,80 @@ async function saveTeamMember(client, warehouseId, editing, body) {
     });
   }
 
-  const res = await client.rpc("team_upsert_member", {
-    p_warehouse: warehouseId,
-    p_email: email,
-    p_role_name: roleEl ? roleEl.value : null,
-    p_permissions: permissions,
-  });
+  if (!editing) {
+    if (!email) {
+      teamState.flash = "أدخل البريد الإلكتروني للحساب أولاً.";
+      loadTeamSection(body, client);
+      return;
+    }
+    // إنشاء حساب مستخدم جديد غير ممكن من المتصفح: جدول users بلا سياسة INSERT.
+    // نبحث عن حساب مرئي (زميل أو الحساب نفسه) ونضيف عضويته للمخزن فقط.
+    const found = await client.from("users").select("id,full_name").eq("email", email).limit(1);
+    const existing = (found && !found.error && Array.isArray(found.data)) ? found.data[0] : null;
+    if (!existing) {
+      teamState.flash = "لا يوجد حساب مرئي بهذا البريد. إنشاء حساب جديد يحتاج دالة employee_create على الخادم، وهي غير موجودة في هذه القاعدة.";
+      loadTeamSection(body, client);
+      return;
+    }
+    const dup = await client.from("tenant_memberships").select("user_id,warehouse_id").eq("user_id", existing.id).limit(1);
+    if (dup && !dup.error && Array.isArray(dup.data) && dup.data.length) {
+      teamState.flash = "هذا الحساب عضو بالفعل. العضوية واحدة لكل حساب (tenant_memberships) ومخزنها هو مخزن الحساب الوحيد.";
+      loadTeamSection(body, client);
+      return;
+    }
+    const add = await client.from("tenant_memberships").insert([{ user_id: existing.id, warehouse_id: warehouseId, status: "active", joined_at: new Date().toISOString() }]);
+    if (add && add.error) {
+      teamState.flash = "تعذر إضافة العضوية: " + add.error.message;
+      loadTeamSection(body, client);
+      return;
+    }
+    const addErrors = await applyMemberAccess(client, existing.id, roleCode, permissions);
+    teamState.flash = addErrors.length
+      ? ("أضيفت العضوية، لكن: " + addErrors.join(" — "))
+      : "تمت إضافة العضو وتعيين دوره وصلاحياته.";
+    loadTeamSection(body, client);
+    return;
+  }
 
-  teamState.flash = (res && res.error)
-    ? ("تعذر الحفظ: " + res.error.message)
+  const errors = await applyMemberAccess(client, editing.user_id, roleCode, permissions);
+  teamState.flash = errors.length
+    ? ("تعذر حفظ بعض التغييرات: " + errors.join(" — "))
     : "تم حفظ دور الموظف وصلاحياته.";
-  if (!res || !res.error) teamState.editingId = null;
+  if (!errors.length) teamState.editingId = null;
   loadTeamSection(body, client);
+}
+
+// يكتب دور العضو وصلاحياته الإضافية في جداولها الفعلية.
+// دور واحد لكل عضو هنا: نستبدل صفوف user_roles، ونستبدل صفوف allow فقط
+// في user_permission_overrides ونترك صفوف deny كما هي.
+async function applyMemberAccess(client, userId, roleCode, permissions) {
+  const errors = [];
+  if (!userId) return ["معرّف المستخدم مفقود"];
+
+  const delRoles = await client.from("user_roles").delete().eq("user_id", userId);
+  if (delRoles && delRoles.error) errors.push("الدور: " + delRoles.error.message);
+
+  if (roleCode) {
+    const roleRes = await client.from("roles").select("id").eq("code", roleCode).limit(1);
+    const roleId = (roleRes && !roleRes.error && Array.isArray(roleRes.data) && roleRes.data[0]) ? roleRes.data[0].id : "";
+    if (!roleId) {
+      errors.push("الدور غير موجود: " + roleCode);
+    } else {
+      const insRole = await client.from("user_roles").insert([{ user_id: userId, role_id: roleId }]);
+      if (insRole && insRole.error) errors.push("الدور: " + insRole.error.message);
+    }
+  }
+
+  const delPerms = await client.from("user_permission_overrides").delete().eq("user_id", userId).eq("effect", "allow");
+  if (delPerms && delPerms.error) errors.push("الصلاحيات: " + delPerms.error.message);
+
+  const codes = Object.keys(permissions || {});
+  if (codes.length) {
+    const rows = codes.map((code) => ({ user_id: userId, permission: code, effect: "allow" }));
+    const insPerms = await client.from("user_permission_overrides").insert(rows);
+    if (insPerms && insPerms.error) errors.push("الصلاحيات: " + insPerms.error.message);
+  }
+  return errors;
 }
 
 // --- صفحة إضافة موظف باسم مستخدم وكلمة مرور (المدير فقط) ---
