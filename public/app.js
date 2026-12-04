@@ -1802,10 +1802,14 @@ async function loadSectionData(routePath, title) {
       }
       if (routePath === "/hr" || routePath === "/hr/dashboard") {
         try {
-          const [empRes, deptRes, leaveRes] = await Promise.all([
-            client.from("employees").select("id", { count: "exact", head: true }).eq('tenant_id', (window.__permCtx && window.__permCtx.tenant_id) || '').catch(() => ({ count: 0 })),
-            client.from("departments").select("id", { count: "exact", head: true }).eq('tenant_id', (window.__permCtx && window.__permCtx.tenant_id) || '').catch(() => ({ count: 0 })),
-            client.from("leave_requests").select("id", { count: "exact", head: true }).eq("status", "pending").catch(() => ({ count: 0 }))
+          // الجداول الفعلية في هذا المخطط: employees وpayroll_runs (0012).
+          // departments وleave_requests غير موجودتين، فكان عدّادهما صفرًا دائمًا.
+          const countOf = (q) => q.then((r) => (r && !r.error ? (r.count || 0) : "—")).catch(() => "—");
+          const [empRes, activeRes, runsRes, openRunsRes] = await Promise.all([
+            countOf(client.from("employees").select("id", { count: "exact", head: true })),
+            countOf(client.from("employees").select("id", { count: "exact", head: true }).eq("is_active", true)),
+            countOf(client.from("payroll_runs").select("id", { count: "exact", head: true })),
+            countOf(client.from("payroll_runs").select("id", { count: "exact", head: true }).in("status", ["draft", "pending_approval"]))
           ]);
           body.innerHTML = `
             <div style="background:linear-gradient(135deg,#667eea,#764ba2);color:white;padding:1.5rem;margin-bottom:1rem;text-align:center;border-radius:12px;">
@@ -1813,10 +1817,10 @@ async function loadSectionData(routePath, title) {
               <p style="margin:0.5rem 0 0 0;opacity:0.9;">إدارة شاملة للموظفين والحضور والرواتب والتوظيف</p>
             </div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem;margin-bottom:1rem;">
-              <div class="card" style="text-align:center;background:#eff6ff;"><h3 style="color:#2563eb;">${empRes.count||0}</h3><p class="muted">إجمالي الموظفين</p></div>
-              <div class="card" style="text-align:center;background:#f0fdf4;"><h3 style="color:#16a34a;">${deptRes.count||0}</h3><p class="muted">الأقسام</p></div>
-              <div class="card" style="text-align:center;background:#fef3c7;"><h3 style="color:#f59e0b;">${leaveRes.count||0}</h3><p class="muted">طلبات إجازة منتظرة</p></div>
-              <div class="card" style="text-align:center;background:#fef2f2;"><h3 style="color:#dc2626;">0</h3><p class="muted">عقود تنتهي قريباً</p></div>
+              <div class="card" style="text-align:center;background:#eff6ff;"><h3 style="color:#2563eb;">${empRes}</h3><p class="muted">إجمالي الموظفين</p></div>
+              <div class="card" style="text-align:center;background:#f0fdf4;"><h3 style="color:#16a34a;">${activeRes}</h3><p class="muted">موظفون نشطون</p></div>
+              <div class="card" style="text-align:center;background:#f5f3ff;"><h3 style="color:#7c3aed;">${runsRes}</h3><p class="muted">مسيرات الرواتب</p></div>
+              <div class="card" style="text-align:center;background:#fef3c7;"><h3 style="color:#f59e0b;">${openRunsRes}</h3><p class="muted">مسيرات غير معتمدة</p></div>
             </div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1rem;margin-bottom:1rem;">
               <a class="card link-card" data-link href="/hr/employees"><h3>👥 إدارة الموظفين</h3><p class="muted">ملفات الموظفين، العقود، المستندات، الحركات الوظيفية</p></a>
