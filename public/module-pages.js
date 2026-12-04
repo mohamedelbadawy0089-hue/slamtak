@@ -22,7 +22,7 @@ const MP_STATUS = {
 };
 const MP_KIND = { percent: "نسبة %", amount: "مبلغ ثابت", buy_x_get_y: "اشترِ واحصل على", bundle: "حزمة أصناف" };
 const MP_PRIORITY = { low: "منخفضة", normal: "عادية", high: "عالية", urgent: "عاجلة" };
-const MP_APPLIES = { all: "كل الأصناف", products: "أصناف محددة", categories: "فئات محددة" };
+const MP_APPLIES = { all: "كل الأصناف", medicines: "أصناف محددة", categories: "فئات محددة" };
 
 function mpBadge(status) {
   const colors = {
@@ -328,8 +328,11 @@ async function mpPromotions(body, client) {
   const canApprove = can("pricing.approve");
   const canReject = can("pricing.reject");
 
+  // أعمدة 0011 الفعلية: `name` هو الاسم المعروض (لا عمود عربي ثانٍ)، ولا مخزن
+  // على العرض ولا نوع مزدوج. الصنف في هذا المخطط medicines، فقيمة applies_to
+  // المسموحة هي medicines لا products.
   const res = await client.from("promotions")
-    .select("id,name,name_ar,kind,value,min_order_amount,max_discount,budget,usage_limit,used_count,applies_to,starts_at,ends_at,status,created_at")
+    .select("id,name,kind,value,min_order_amount,max_discount,budget,usage_limit,used_count,applies_to,starts_at,ends_at,status,approved_at,created_at")
     .order("created_at", { ascending: false }).limit(100);
   if (res && res.error) throw new Error(res.error.message);
   const promos = res.data || [];
@@ -352,7 +355,7 @@ async function mpPromotions(body, client) {
       <div class="card" style="margin-bottom:0.75rem;">
         <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;align-items:flex-start;">
           <div>
-            <strong>${mpEsc(p.name_ar || p.name)}</strong> ${mpBadge(p.status)}
+            <strong>${mpEsc(p.name)}</strong> ${mpBadge(p.status)}
             <div class="muted" style="font-size:0.8rem;margin-top:0.25rem;">
               ${mpEsc(MP_KIND[p.kind] || p.kind)} · القيمة ${mpNum(p.value)}${p.kind === "percent" ? "%" : ""} ·
               أدنى طلب ${mpNum(p.min_order_amount)}${p.max_discount ? " · أقصى خصم " + mpNum(p.max_discount) : ""}
@@ -383,8 +386,7 @@ async function mpPromotions(body, client) {
     <form id="mp-promo-form" class="card" style="display:grid;gap:0.75rem;margin-bottom:1rem;">
       <h4 style="margin:0;">➕ عرض جديد</h4>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.75rem;">
-        ${mpField("الاسم *", `<input name="name" class="input" required maxlength="80" />`)}
-        ${mpField("الاسم المعروض (عربي)", `<input name="name_ar" class="input" maxlength="120" />`)}
+        ${mpField("الاسم *", `<input name="name" class="input" required maxlength="120" />`)}
         ${mpField("النوع *", `<select name="kind" class="input" required>
             <option value="percent">نسبة %</option>
             <option value="amount">مبلغ ثابت</option>
@@ -400,7 +402,7 @@ async function mpPromotions(body, client) {
         ${mpField("ينتهي", `<input name="ends_at" type="datetime-local" class="input" />`)}
         ${mpField("ينطبق على", `<select name="applies_to" class="input">
             <option value="all">كل الأصناف</option>
-            <option value="products">أصناف محددة</option>
+            <option value="medicines">أصناف محددة</option>
             <option value="categories">فئات محددة</option>
           </select>`)}
       </div>
@@ -427,21 +429,10 @@ async function mpPromotions(body, client) {
       if (!Number.isFinite(value) || value < 0) return errEl && (errEl.textContent = "القيمة يجب أن تكون صفرًا أو أكثر");
       const usageLimit = String(fd.get("usage_limit") || "").trim();
       const kind = String(fd.get("kind") || "percent");
-      // promotion_type NOT NULL ومقيّد بقيم مختلفة عن kind — تُشتقّ من النوع المختار
-      const promotionType = {
-        percent: "percentage_discount",
-        amount: "fixed_amount_discount",
-        buy_x_get_y: "buy_x_get_y",
-        bundle: "bundle",
-      }[kind] || "percentage_discount";
       try {
         await mpInsert(client, "promotions", {
-          tenant_id: scope.tenant_id,
-          warehouse_id: scope.warehouse_id,
           name,
-          name_ar: String(fd.get("name_ar") || "").trim() || name,
           kind,
-          promotion_type: promotionType,
           value,
           min_order_amount: Number(fd.get("min_order_amount") || 0),
           max_discount: String(fd.get("max_discount") || "").trim() ? Number(fd.get("max_discount")) : null,
@@ -465,7 +456,10 @@ async function mpPromotions(body, client) {
       const status = btn.getAttribute("data-mp-status");
       if (status === "active" && !confirm("تفعيل العرض يعني تطبيقه على المبيعات. متابعة؟")) return;
       const patch = { status };
-      if (status === "approved") { patch.approved_at = new Date().toISOString(); }
+      if (status === "approved") {
+        patch.approved_at = new Date().toISOString();
+        patch.approved_by = scope.user_id || null;
+      }
       try {
         await mpPatch(client, "promotions", btn.getAttribute("data-mp-promo"), patch);
         await mpPromotions(body, client);
