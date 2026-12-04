@@ -1460,18 +1460,18 @@ async function loadSectionData(routePath, title) {
     }
 
     if (routePath === "/sales") {
-      const cust = await client.from("customers").select("id,name,name_ar,phone").eq("tenant_id", (await getTenantId())).order("created_at", { ascending: false }).limit(30);
-      // الجدول orders غير موجود في المخطط الحيّ (PostgREST يقترح sales_orders):
-      // كان استعلام الفواتير يفشل وتبتلعه الشرط فتبدو القائمة فارغة دائماً.
-      const ord = await client.from("sales_orders").select("id,status,created_at").eq("tenant_id", (await getTenantId())).order("created_at", { ascending: false }).limit(30);
+      // المخطط الفعلي: customers(name,phone) بلا name_ar ولا created_at،
+      // والفواتير في sales_invoices (doc_number,total,status,created_at) لا sales_orders.
+      const cust = await client.from("customers").select("id,name,phone").eq("tenant_id", (await getTenantId())).order("name").limit(30);
+      const ord = await client.from("sales_invoices").select("id,doc_number,status,total,created_at").eq("tenant_id", (await getTenantId())).order("created_at", { ascending: false }).limit(30);
       if (cust.error && ord.error) throw new Error(cust.error.message);
       const customers = cust.data || [];
       const orders = ord.data || [];
       body.innerHTML = `
         <h3>العملاء</h3>
-        ${customers.length ? `<ul style="padding-inline-start:1rem;">${customers.map(c => `<li>${c.name_ar || c.name}${c.phone ? " — " + c.phone : ""}</li>`).join("")}</ul>` : sectionEmptyHtml("لا يوجد عملاء بعد.")}
-        <h3 style="margin-top:1rem;">آخر الطلبات</h3>
-        ${orders.length ? `<ul style="padding-inline-start:1rem;">${orders.map(o => `<li>#${String(o.id).slice(0, 8)} — ${STATUS_LABELS[o.status] || o.status || "—"} — ${new Date(o.created_at).toLocaleDateString("ar-EG")}</li>`).join("")}</ul>` : sectionEmptyHtml("لا توجد طلبات بعد.")}
+        ${customers.length ? `<ul style="padding-inline-start:1rem;">${customers.map(c => `<li>${c.name}${c.phone ? " — " + c.phone : ""}</li>`).join("")}</ul>` : sectionEmptyHtml("لا يوجد عملاء بعد.")}
+        <h3 style="margin-top:1rem;">آخر فواتير البيع</h3>
+        ${orders.length ? `<ul style="padding-inline-start:1rem;">${orders.map(o => `<li>${o.doc_number || "#" + String(o.id).slice(0, 8)} — ${STATUS_LABELS[o.status] || o.status || "—"} — ${o.total ?? 0} — ${new Date(o.created_at).toLocaleDateString("ar-EG")}</li>`).join("")}</ul>` : sectionEmptyHtml("لا توجد فواتير بيع بعد.")}
         ${ord.error ? `<p class="muted" style="font-size:0.85rem;">ملاحظة: ${ord.error.message}</p>` : ""}`;
       return;
     }
@@ -1504,9 +1504,11 @@ async function loadSectionData(routePath, title) {
     if (routePath === "/purchases") {
       const [poRes, grRes, piRes, supRes] = await Promise.all([
         client.from("purchase_orders").select("id,order_number,status,total_amount,order_date,created_at").eq("tenant_id", (await getTenantId())).order("created_at", { ascending: false }).limit(20),
-        (await client.from("goods_receipts").select("id,receipt_number,status,receipt_date,created_at").eq("tenant_id", (await getTenantId())).order("created_at", { ascending: false }).limit(10)),
-        (await client.from("purchase_invoices").select("id,invoice_number,status,total_amount,invoice_date,created_at").eq("tenant_id", (await getTenantId())).order("created_at", { ascending: false }).limit(10)),
-        (await client.from("suppliers").select("id,name,name_ar").eq("tenant_id", (await getTenantId())).order("name").limit(10))
+        // goods_receipts الفعلي: doc_number/received_at (لا receipt_number/receipt_date/created_at)
+        (await client.from("goods_receipts").select("id,doc_number,status,received_at").eq("tenant_id", (await getTenantId())).order("received_at", { ascending: false }).limit(10)),
+        // لا جدول purchase_invoices في هذا المخطط؛ البديل الحقيقي للحركة المالية مدفوعات الموردين
+        (await client.from("payments").select("id,amount,method,paid_at,supplier:suppliers(name)").eq("tenant_id", (await getTenantId())).order("paid_at", { ascending: false }).limit(10)),
+        (await client.from("suppliers").select("id,name").eq("tenant_id", (await getTenantId())).order("name").limit(10))
       ]);
       const poRows = poRes.data || [];
       const grRows = grRes.data || [];
@@ -1516,7 +1518,7 @@ async function loadSectionData(routePath, title) {
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem;margin-bottom:1rem;">
           <div class="card" style="text-align:center;"><h3>${poRows.length}</h3><p class="muted">أوامر الشراء</p></div>
           <div class="card" style="text-align:center;"><h3>${grRows.length}</h3><p class="muted">إيصالات الاستلام</p></div>
-          <div class="card" style="text-align:center;"><h3>${piRows.length}</h3><p class="muted">فواتير المشتريات</p></div>
+          <div class="card" style="text-align:center;"><h3>${piRows.length}</h3><p class="muted">مدفوعات الموردين</p></div>
           <div class="card" style="text-align:center;"><h3>${supRows.length}</h3><p class="muted">الموردون</p></div>
         </div>
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:1rem;">
@@ -1551,11 +1553,11 @@ async function loadSectionData(routePath, title) {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;">
           <div class="card">
             <h3>📥 أحدث إيصالات الاستلام</h3>
-            ${grRows.length ? grRows.map(g => `<div style="padding:0.5rem;border-bottom:1px solid #eee;display:flex;justify-content:space-between;"><span>${g.receipt_number || String(g.id).slice(0,8)}</span><span>${g.status||"—"}</span></div>`).join("") : sectionEmptyHtml("لا توجد إيصالات بعد.")}
+            ${grRows.length ? grRows.map(g => `<div style="padding:0.5rem;border-bottom:1px solid #eee;display:flex;justify-content:space-between;"><span>${g.doc_number || String(g.id).slice(0,8)}</span><span>${g.status||"—"}</span></div>`).join("") : sectionEmptyHtml("لا توجد إيصالات بعد.")}
           </div>
           <div class="card">
-            <h3>🧾 أحدث فواتير المشتريات</h3>
-            ${piRows.length ? piRows.map(p => `<div style="padding:0.5rem;border-bottom:1px solid #eee;display:flex;justify-content:space-between;"><span>${p.invoice_number || String(p.id).slice(0,8)}</span><span>${p.total_amount??0}</span></div>`).join("") : sectionEmptyHtml("لا توجد فواتير بعد.")}
+            <h3>💵 أحدث مدفوعات الموردين</h3>
+            ${piRows.length ? piRows.map(p => `<div style="padding:0.5rem;border-bottom:1px solid #eee;display:flex;justify-content:space-between;"><span>${(p.supplier && p.supplier.name) || String(p.id).slice(0,8)}</span><span>${p.amount ?? 0}</span></div>`).join("") : sectionEmptyHtml("لا توجد مدفوعات بعد.")}
           </div>
         </div>
       `;
