@@ -3188,57 +3188,151 @@ async function renderStockTab(client, panel) {
   await load();
 }
 
+// --- شاشة الأصناف: medicines وmedicine_units كما في الهجرات، بلا products ولا دوال wms_* ---
+// الصنف في مخطط 20261108 هو medicines (sku وtrade_name_ar إلزاميان)، والباركود
+// والوحدة على medicine_units المرتبطة بوحدة من units. كل استعلام وإدراج يمرّ
+// بسياسة tenant_isolation، وtenant_id يأتي من DEFAULT app.current_tenant_id().
+const PRODUCT_MEDICINE_SELECT = "id,sku,trade_name_ar,trade_name_en,scientific_name,form,strength,is_active,reorder_point,max_stock_level,medicine_units(barcode,is_base,unit:units(name))";
+
+// وحدات الشاشة: code مفتاح فريد في units لكل حساب، والاسم عربي للعرض.
+const PRODUCT_UNITS = [
+  { code: "box", name: "علبة" },
+  { code: "piece", name: "قطعة" },
+  { code: "ampoule", name: "أمبول" },
+  { code: "bottle", name: "زجاجة" },
+];
+
+function newMedicineSku() {
+  const d = new Date();
+  const stamp = String(d.getFullYear()).slice(2)
+    + String(d.getMonth() + 1).padStart(2, "0")
+    + String(d.getDate()).padStart(2, "0");
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `MED-${stamp}-${rand}`;
+}
+
+function isUniqueViolation(err) {
+  const code = err && (err.code || (err.details && err.details.code));
+  if (code === "23505") return true;
+  return /duplicate key|unique constraint|Key \(/i.test(String((err && (err.message || err.details)) || ""));
+}
+
+// الوحدة مفتاح أجنبي إلزامي في medicine_units: نجدها بالكود أو ننشئها مرة واحدة.
+async function ensureProductUnit(client, code) {
+  const known = PRODUCT_UNITS.find((u) => u.code === code) || PRODUCT_UNITS[0];
+  const found = await client.from("units").select("id").eq("code", known.code).limit(1);
+  if (found.error) throw found.error;
+  if (found.data && found.data[0]) return { id: found.data[0].id, code: known.code, name: known.name };
+  const created = await client.from("units").insert([{ code: known.code, name: known.name }]).select("id").single();
+  if (!created.error && created.data) return { id: created.data.id, code: known.code, name: known.name };
+  if (isUniqueViolation(created.error)) {
+    const again = await client.from("units").select("id").eq("code", known.code).limit(1);
+    if (!again.error && again.data && again.data[0]) return { id: again.data[0].id, code: known.code, name: known.name };
+  }
+  throw created.error;
+}
+
+// قيمة اختيارية: تُرسل NULL لا نصًّا فارغًا (هذه الأعمدة اختيارية في medicines).
+function optionalMedicineText(value) {
+  const text = String(value == null ? "" : value).trim();
+  return text ? text : null;
+}
+
+async function insertMedicine(client, draft) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const sku = draft.sku || newMedicineSku();
+    const res = await client.from("medicines").insert([{
+      sku,
+      trade_name_ar: draft.trade_name_ar,
+      trade_name_en: optionalMedicineText(draft.trade_name_en),
+      scientific_name: optionalMedicineText(draft.scientific_name),
+      form: optionalMedicineText(draft.form),
+      strength: optionalMedicineText(draft.strength),
+      reorder_point: draft.reorder_point,
+      max_stock_level: draft.max_stock_level,
+    }]).select("id,sku").single();
+    if (!res.error) return res.data;
+    lastError = res.error;
+    // كود كتبه المستخدم ومكرر: خطأ حقيقي يُبلَّغ عنه. الكود المولَّد: نجرّب آخر.
+    if (!isUniqueViolation(res.error) || draft.sku) break;
+  }
+  throw lastError;
+}
+
 async function renderProductsTab(client, panel) {
+  const unitOptions = PRODUCT_UNITS
+    .map((u) => `<option value="${esc(u.code)}">${esc(u.name)} (${esc(u.code)})</option>`)
+    .join("");
   panel.innerHTML = `
     <form id="product-form" class="wms-form">
       <h3 class="wms-block-title">➕ إضافة صنف</h3>
       <div class="wms-form-grid">
-        <label>اسم الصنف *<input class="wms-input" name="name" required placeholder="مثال: باراسيتامول 500" /></label>
-        <label>الاسم بالعربية<input class="wms-input" name="name_ar" placeholder="اختياري" /></label>
+        <label>اسم الصنف بالعربية *<input class="wms-input" name="trade_name_ar" required placeholder="مثال: باراسيتامول 500" /></label>
+        <label>الاسم بالإنجليزية<input class="wms-input" name="trade_name_en" placeholder="Paracetamol 500" /></label>
+        <label>المادة الفعالة<input class="wms-input" name="scientific_name" placeholder="Paracetamol" /></label>
+        <label>الشكل الدوائي<input class="wms-input" name="form" placeholder="أقراص / شراب / أمبول" /></label>
+        <label>التركيز<input class="wms-input" name="strength" placeholder="500 مجم" /></label>
+        <label>كود الصنف (SKU)<input class="wms-input" name="sku" placeholder="يُولَّد تلقائيًا إن تُرك فارغًا" /></label>
         <label>الباركود<input class="wms-input" name="barcode" placeholder="622..." /></label>
-        <label>وحدة القياس
-          <select class="wms-input" name="unit">
-            <option value="box">علبة (box)</option>
-            <option value="piece">قطعة (piece)</option>
-            <option value="ampoule">أمبول (ampoule)</option>
-            <option value="bottle">زجاجة (bottle)</option>
-          </select>
-        </label>
-        <label>الصلاحية (شهر)<input class="wms-input" type="number" name="shelf" min="0" value="24" /></label>
-        <label>الحد الأدنى<input class="wms-input" type="number" name="min" min="0" value="0" /></label>
-        <label>الحد الأقصى<input class="wms-input" type="number" name="max" min="0" value="1000" /></label>
+        <label>وحدة القياس<select class="wms-input" name="unit">${unitOptions}</select></label>
+        <label>نقطة إعادة الطلب<input class="wms-input" type="number" name="reorder" min="0" placeholder="اختياري" /></label>
+        <label>الحد الأقصى<input class="wms-input" type="number" name="max" min="0" placeholder="اختياري" /></label>
       </div>
       <p id="product-msg" class="wms-msg"></p>
       <button class="btn primary" type="submit">💾 حفظ الصنف</button>
     </form>
     <div class="wms-toolbar">
-      <input id="product-search" class="wms-input" type="search" placeholder="🔎 بحث عن صنف..." />
+      <input id="product-search" class="wms-input" type="search" placeholder="🔎 بحث بالاسم أو الكود..." />
     </div>
     <div id="product-list"><p class="muted">⏳ جارٍ التحميل...</p></div>`;
+
+  // البحث بـ.or على أعمدة medicines الموجودة فقط. الرموز % (,) جزء من صيغة
+  // PostgREST لا من نص البحث، فتُستبعد من المصطلح بدل أن تكسر الطلب.
+  const searchTerm = (raw) => String(raw || "").trim().replace(/[,()%*]/g, " ").trim();
 
   const load = async () => {
     const box = document.getElementById("product-list");
     try {
-      const term = String((document.getElementById("product-search") || {}).value || "").trim();
-      const rows = await wmsRpc(client, "wms_product_list", { p_search: term, p_limit: 200 });
-      box.innerHTML = (rows || []).length ? `
+      const term = searchTerm((document.getElementById("product-search") || {}).value);
+      let query = client.from("medicines").select(PRODUCT_MEDICINE_SELECT);
+      if (term) {
+        const like = `%${term}%`;
+        query = query.or(`trade_name_ar.ilike.${like},trade_name_en.ilike.${like},sku.ilike.${like}`);
+      }
+      const { data, error } = await query.order("trade_name_ar").limit(200);
+      if (error) throw error;
+      const rows = data || [];
+      box.innerHTML = rows.length ? `
         <div class="wms-table-wrap">
           <table class="wms-table">
-            <thead><tr><th>الصنف</th><th>الباركود</th><th>الوحدة</th><th>الصلاحية</th><th>الحد الأدنى</th></tr></thead>
+            <thead><tr><th>الصنف</th><th>SKU</th><th>الباركود</th><th>الوحدة</th><th>الشكل</th><th>التركيز</th><th>إعادة الطلب</th><th>الحد الأقصى</th></tr></thead>
             <tbody>
-              ${rows.map((p) => `<tr>
-                <td data-label="الصنф">${esc(p.name_ar || p.name)}</td>
-                <td data-label="الباركود">${esc(p.barcode || "—")}</td>
-                <td data-label="الوحدة">${esc(p.unit_of_measure || "—")}</td>
-                <td data-label="الصلاحية">${p.shelf_life_months ? esc(p.shelf_life_months) + " شهر" : "—"}</td>
-                <td data-label="الحد الأدنى">${esc(p.min_stock_level)}</td>
-              </tr>`).join("")}
+              ${rows.map((m) => {
+                const units = m.medicine_units || [];
+                const base = units.find((u) => u.is_base) || units[0] || {};
+                return `<tr>
+                <td data-label="الصنف">${esc(m.trade_name_ar)}</td>
+                <td data-label="SKU">${esc(m.sku)}</td>
+                <td data-label="الباركود">${esc(base.barcode || "—")}</td>
+                <td data-label="الوحدة">${esc((base.unit && base.unit.name) || "—")}</td>
+                <td data-label="الشكل">${esc(m.form || "—")}</td>
+                <td data-label="التركيز">${esc(m.strength || "—")}</td>
+                <td data-label="إعادة الطلب">${m.reorder_point == null ? "—" : esc(m.reorder_point)}</td>
+                <td data-label="الحد الأقصى">${m.max_stock_level == null ? "—" : esc(m.max_stock_level)}</td>
+              </tr>`;
+              }).join("")}
             </tbody>
           </table>
         </div>` : sectionEmptyHtml("لا توجد أصناف بعد — أضف أول صنف من النموذج أعلاه.");
     } catch (e) {
-      box.innerHTML = sectionErrorHtml("تعذر تحميل الأصناف: " + (e && e.message));
+      box.innerHTML = sectionErrorHtml("تعذر تحميل الأصناف: " + ((e && e.message) || e));
     }
+  };
+
+  const numberOrNull = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? n : null;
   };
 
   document.getElementById("product-search").addEventListener("input", debounce(load, 350));
@@ -3246,25 +3340,43 @@ async function renderProductsTab(client, panel) {
     e.preventDefault();
     const fd = new FormData(e.target);
     const msg = document.getElementById("product-msg");
-    const name = String(fd.get("name") || "").trim();
-    if (!name) return;
+    const tradeName = String(fd.get("trade_name_ar") || "").trim();
+    if (!tradeName) return;
+    msg.className = "wms-msg";
+    msg.textContent = "⏳ جارٍ الحفظ...";
+    let medicine = null;
     try {
-      await wmsRpc(client, "wms_product_create", {
-        p_name: name,
-        p_name_ar: String(fd.get("name_ar") || "").trim(),
-        p_barcode: String(fd.get("barcode") || "").trim(),
-        p_unit: String(fd.get("unit") || "box"),
-        p_shelf_life_months: Number(fd.get("shelf") || 0),
-        p_min_stock: Number(fd.get("min") || 0),
-        p_max_stock: Number(fd.get("max") || 1000),
+      const unit = await ensureProductUnit(client, String(fd.get("unit") || "box"));
+      medicine = await insertMedicine(client, {
+        sku: String(fd.get("sku") || "").trim(),
+        trade_name_ar: tradeName,
+        trade_name_en: String(fd.get("trade_name_en") || ""),
+        scientific_name: String(fd.get("scientific_name") || ""),
+        form: String(fd.get("form") || ""),
+        strength: String(fd.get("strength") || ""),
+        reorder_point: numberOrNull(fd.get("reorder")),
+        max_stock_level: numberOrNull(fd.get("max")),
       });
+      // الباركود والوحدة على medicine_units لا على medicines. فشل هذا الإدراج
+      // يُلغي الصنف كي لا يبقى صنف بلا وحدة بيع (لا يُشترى ولا يُستلم).
+      const linked = await client.from("medicine_units").insert([{
+        medicine_id: medicine.id,
+        unit_id: unit.id,
+        factor: 1,
+        barcode: optionalMedicineText(fd.get("barcode")),
+        is_base: true,
+      }]);
+      if (linked.error) {
+        await client.from("medicines").delete().eq("id", medicine.id);
+        throw linked.error;
+      }
       msg.className = "wms-msg ok";
-      msg.textContent = "✅ تم حفظ الصنف";
+      msg.textContent = "✅ تم حفظ الصنف " + medicine.sku;
       e.target.reset();
       await load();
     } catch (err) {
       msg.className = "wms-msg error";
-      msg.textContent = "تعذر الحفظ: " + (err && err.message);
+      msg.textContent = "تعذر الحفظ: " + ((err && err.message) || err);
     }
   });
   await load();
