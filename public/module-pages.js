@@ -2,7 +2,7 @@
 // module-pages.js — شاشات تشغيلية حقيقية للوحدات التي كانت جداولها مفقودة
 //   /pricing/price-lists        قوائم الأسعار وبنودها (price_lists / price_list_items)
 //   /pricing/promotions         العروض والحملات (promotions) مع الاعتماد والتفعيل
-//   /hr/payroll                 مسيرات الرواتب (payroll_runs) مع الاعتماد والدفع
+//   /hr/payroll                 مسيرات الرواتب (payroll_runs) مع الاعتماد والدفع — على مستوى الحساب
 //   /customer-service/tickets   تذاكر خدمة العملاء (customer_service_tickets)
 // كل قراءة/كتابة تمر إلى الجداول مباشرة: RLS + سياسات القراءة + مُشغّلات rbac_enforce
 // تفرض الصلاحية على الخادم، والأزرار هنا تُعطّل فقط لتوضيح ما لا يملكه المستخدم.
@@ -475,10 +475,11 @@ async function mpPromotions(body, client) {
 // =====================================================================================
 async function mpPayroll(body, client) {
   const scope = await mpScope(client);
-  if (!can("payroll.view")) { body.innerHTML = mpNoView("payroll.view", "مسيرات الرواتب"); return; }
-  const canCreate = can("payroll.create");
-  const canUpdate = can("payroll.update");
-  const canApprove = can("payroll.approve");
+  // مفاتيح الكتالوج الفعلية (0001): hr.payroll.read/write/approve — لا payroll.*
+  if (!can("hr.payroll.read")) { body.innerHTML = mpNoView("hr.payroll.read", "مسيرات الرواتب"); return; }
+  const canCreate = can("hr.payroll.write");
+  const canUpdate = can("hr.payroll.write");
+  const canApprove = can("hr.payroll.approve");
 
   const res = await client.from("payroll_runs")
     .select("id,period_start,period_end,status,total_gross,total_deductions,total_net,notes,approved_at,created_at")
@@ -509,8 +510,9 @@ async function mpPayroll(body, client) {
   });
   const settleKindLabel = { bonus: "مكافأة", deduction: "خصم", correction: "تصحيح" };
 
-  const staffRes = await client.from("warehouse_employees")
-    .select("id,full_name,is_active").eq("warehouse_id", scope.warehouse_id).limit(300);
+  // الموظفون على مستوى الحساب (0012) لا المخزن: لا warehouse_id في الجدول
+  const staffRes = await client.from("employees")
+    .select("id,full_name,is_active").order("full_name").limit(300);
   const staff = (staffRes && !staffRes.error) ? (staffRes.data || []) : [];
   const staffName = {};
   staff.forEach((s) => { staffName[s.id] = s.full_name || String(s.id).slice(0, 8); });
@@ -636,7 +638,7 @@ async function mpPayroll(body, client) {
       <h3 style="margin-top:0;">💰 مسيرات الرواتب</h3>
       <p class="muted" style="font-size:0.85rem;margin:0;">
         المسير يُنشأ كمسودة وتُضاف بنوده لكل موظف؛ صافي البند (الأساسي + البدلات − الخصومات) والإجماليات
-        تُحسب في قاعدة البيانات، والمسير يُقفل بعد الاعتماد. لا يُسمح بمسيرين لنفس الفترة في المخزن نفسه.
+        تُحسب في قاعدة البيانات، والمسير يُقفل بعد الاعتماد. لا يُسمح بمسيرين لنفس الفترة في الحساب نفسه.
       </p>
     </div>
 
@@ -650,7 +652,7 @@ async function mpPayroll(body, client) {
       </div>
       <div><button class="btn" type="submit" style="background:#16a34a;color:#fff;">💾 إنشاء مسودة</button></div>
       <p class="rbac-error-line" id="mp-payroll-error" style="margin:0;"></p>
-    </form>` : `<div class="card"><p class="muted" style="margin:0;">لا تملك صلاحية إنشاء مسيرات الرواتب (<code>payroll.create</code>).</p></div>`}
+    </form>` : `<div class="card"><p class="muted" style="margin:0;">لا تملك صلاحية إنشاء مسيرات الرواتب (<code>hr.payroll.write</code>).</p></div>`}
 
     ${runs.length ? cards : mpEmpty("لا توجد مسيرات رواتب بعد.")}
   `;
@@ -666,14 +668,10 @@ async function mpPayroll(body, client) {
       if (!from || !to) return errEl && (errEl.textContent = "تاريخا البداية والنهاية مطلوبان");
       if (to < from) return errEl && (errEl.textContent = "تاريخ النهاية يجب أن يكون بعد البداية");
       try {
+        // أعمدة 0012: الفترة period_start/period_end فقط (لا pay_period_* ولا مخزن)
         await mpInsert(client, "payroll_runs", {
-          tenant_id: scope.tenant_id,
-          warehouse_id: scope.warehouse_id,
           period_start: from,
           period_end: to,
-          // pay_period_start/pay_period_end NOT NULL بلا قيمة افتراضية — الفترة نفسها
-          pay_period_start: from,
-          pay_period_end: to,
           notes: String(fd.get("notes") || "").trim() || null,
           status: "draft",
           created_by: scope.user_id || null
@@ -755,8 +753,8 @@ async function mpPayroll(body, client) {
     btn.addEventListener("click", async () => {
       const status = btn.getAttribute("data-mp-status");
       if (status === "cancelled" && !confirm("إلغاء المسير؟ القيود المعتمدة لا تُحذف، بل تُعالج بتسوية موثقة.")) return;
+      // الاعتماد يُختم في القاعدة (approved_by/approved_at من جلسة المستخدم)
       const patch = { status };
-      if (status === "approved") { patch.approved_at = new Date().toISOString(); }
       try {
         await mpPatch(client, "payroll_runs", btn.getAttribute("data-mp-run"), patch);
         await mpPayroll(body, client);
