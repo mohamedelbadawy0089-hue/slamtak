@@ -410,7 +410,7 @@
             </div>
             <div>
               <label class="form-label" style="font-weight:bold;">طريقة الدفع</label>
-              <select id="edit-payment-method" class="form-select"
+              <select id="edit-payment-method" class="form-select" onchange="syncPaymentFields()"
                 style="padding:0.5rem;border:1px solid #ddd;border-radius:4px;font-size:1rem;">
                 <option value="cash" ${paymentData?.method === 'cash' ? 'selected' : ''}>💵 نقداً</option>
                 <option value="bank_transfer" ${paymentData?.method === 'bank_transfer' ? 'selected' : ''}>🏦 تحويل بنكي</option>
@@ -421,23 +421,19 @@
             </div>
           </div>
 
-          ${(paymentData?.method === 'bank_transfer' || (!isEdit)) ? `
-            <div style="margin-bottom:1rem;">
-              <label class="form-label" style="font-weight:bold;">رقم الحساب / تحويل بنكي</label>
-              <input type="text" id="edit-payment-account"
-                style="padding:0.5rem;border:1px solid #ddd;border-radius:4px;font-size:1rem;"
-                value="${isEdit ? esc(paymentData.account_number || '') : ''}" placeholder="رقم الحساب">
-            </div>
-          ` : ''}
+          <div id="edit-payment-account-field" style="margin-bottom:1rem;display:${(paymentData?.method === 'bank_transfer' || !isEdit) ? 'block' : 'none'};">
+            <label class="form-label" style="font-weight:bold;">رقم الحساب / تحويل بنكي</label>
+            <input type="text" id="edit-payment-account"
+              style="padding:0.5rem;border:1px solid #ddd;border-radius:4px;font-size:1rem;"
+              value="${isEdit ? esc(paymentData.account_number || '') : ''}" placeholder="رقم الحساب">
+          </div>
 
-          ${(paymentData?.method === 'cheque') ? `
-            <div style="margin-bottom:1rem;">
-              <label class="form-label" style="font-weight:bold;">رقم الشيك</label>
-              <input type="text" id="edit-payment-cheque"
-                style="padding:0.5rem;border:1px solid #ddd;border-radius:4px;font-size:1rem;"
-                value="${isEdit ? esc(paymentData.cheque_number || '') : ''}" placeholder="رقم الشيك">
-            </div>
-          ` : ''}
+          <div id="edit-payment-cheque-field" style="margin-bottom:1rem;display:${paymentData?.method === 'cheque' ? 'block' : 'none'};">
+            <label class="form-label" style="font-weight:bold;">رقم الشيك</label>
+            <input type="text" id="edit-payment-cheque"
+              style="padding:0.5rem;border:1px solid #ddd;border-radius:4px;font-size:1rem;"
+              value="${isEdit ? esc(paymentData.cheque_number || '') : ''}" placeholder="رقم الشيك">
+          </div>
 
           <div style="margin-bottom:1rem;">
             <label class="form-label" style="font-weight:bold;">ملاحظات</label>
@@ -456,11 +452,22 @@
     `;
 
     document.body.appendChild(overlay);
+    syncPaymentFields();
   };
 
   window.closePaymentModal = function() {
     const overlay = document.getElementById('payment-modal-overlay');
     if (overlay) overlay.remove();
+  };
+
+  // الحقلان مرسومان دائمًا ويظهران حسب الطريقة؛ تبديل الطريقة داخل نافذة
+  // التعديل كان يترك الحفظ يقرأ حقلًا غير موجود فينهار.
+  window.syncPaymentFields = function() {
+    const method = document.getElementById('edit-payment-method')?.value;
+    const accountField = document.getElementById('edit-payment-account-field');
+    const chequeField = document.getElementById('edit-payment-cheque-field');
+    if (accountField) accountField.style.display = method === 'bank_transfer' ? 'block' : 'none';
+    if (chequeField) chequeField.style.display = method === 'cheque' ? 'block' : 'none';
   };
 
   window.editPayment = async function(paymentId) {
@@ -507,10 +514,10 @@
     }
 
     try {
-      const accountNumber = method === 'bank_transfer' ?
-        document.getElementById('edit-payment-account').value.trim() || null : null;
-      const chequeNumber = method === 'cheque' ?
-        document.getElementById('edit-payment-cheque').value.trim() || null : null;
+      const accountNumber = method === 'bank_transfer'
+        ? (document.getElementById('edit-payment-account')?.value.trim() || null) : null;
+      const chequeNumber = method === 'cheque'
+        ? (document.getElementById('edit-payment-cheque')?.value.trim() || null) : null;
       const notes = (document.getElementById('edit-payment-notes').value || '').trim() || null;
 
       // النموذج نفسه للإضافة والتعديل، فغياب معرّف التعديل يعني إدراجًا جديدًا.
