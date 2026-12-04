@@ -2784,21 +2784,11 @@ async function loadWmsContext(client) {
         const userRes = await client.auth.getUser();
         const user = userRes && userRes.data ? userRes.data.user : null;
         if (user && user.id) {
-          let wh = await client.from('warehouses').select('id,tenant_id,name').eq('is_main', true).limit(1);
-          if (wh.error || !wh.data || wh.data.length === 0) {
-            // إنشاء المخزن على الخادم: RLS يمنع الإدراج المباشر (لا توجد سياسة INSERT على
-            // warehouses) وwarehouses.code إلزامي ومفتاح فريد — الدالة تتكفّل بالاثنين وترتبط العضوية.
-            const wres = await client.rpc("register_warehouse_v2", { p_name: "المخزن الرئيسي" });
-            if (!wres.error && wres.data && wres.data.warehouse_id) {
-              data.warehouse_id = wres.data.warehouse_id;
-              data.tenant_id = wres.data.tenant_id;
-              data.warehouse_name = "المخزن الرئيسي";
-            }
-          } else if (wh.data && wh.data[0]) {
-            await client.from('user_warehouses').insert([{ user_id: user.id, warehouse_id: wh.data[0].id }]).catch(()=>{});
-            data.warehouse_id = wh.data[0].id;
-            data.tenant_id = wh.data[0].tenant_id;
-            data.warehouse_name = wh.data[0].name;
+          const scope = await scopeFromMembership(client, user);
+          if (scope) {
+            data.warehouse_id = scope.warehouse_id;
+            data.tenant_id = scope.tenant_id;
+            data.warehouse_name = scope.warehouse_name;
           }
         }
       } catch (e) {}
@@ -2809,6 +2799,27 @@ async function loadWmsContext(client) {
   }
 }
 
+// نطاق المخزن من العضوية الفعلية: tenant_memberships.warehouse_id هو مصدر النطاق
+// في مخطط 20261108. لا user_warehouses ولا warehouses.is_main في هذا المخطط،
+// فكانت كل محاولات الاستنتاج القديمة ترجع بلا مخزن.
+async function scopeFromMembership(client, user) {
+  if (!client || !user || !user.id) return null;
+  try {
+    const res = await client.from("tenant_memberships")
+      .select("tenant_id,warehouse_id,warehouse:warehouses(id,name)")
+      .eq("user_id", user.id).eq("status", "active").limit(1);
+    const row = (res && !res.error && Array.isArray(res.data)) ? res.data[0] : null;
+    if (!row || !row.warehouse_id) return null;
+    return {
+      warehouse_id: row.warehouse_id,
+      tenant_id: row.tenant_id || "",
+      warehouse_name: (row.warehouse && row.warehouse.name) || "",
+      user_id: user.id,
+      authenticated: true,
+    };
+  } catch (_) { return null; }
+}
+
 // قبل تحميل أي قسم: إذا لم يُربط الحساب بمخزن فسترجع الجداول صفراً صفحات دون خطأ،
 // فنوقف التحميل ونعرض سبباً واضحاً بدل جداول فارغة تبدو "صحيحة".
 async function assertWarehouseScope(client) {
@@ -2817,21 +2828,9 @@ async function assertWarehouseScope(client) {
     try {
       const userRes = await client.auth.getUser();
       const user = userRes && userRes.data ? userRes.data.user : null;
-      if (user && user.id) {
-        let wh = await client.from('warehouses').select('id,tenant_id,name').eq('is_main', true).limit(1);
-        if (wh.error || !wh.data || wh.data.length === 0) {
-          // إنشاء المخزن على الخادم (RLS يمنع الإدراج المباشر وcode إلزامي ومفتاح فريد) —
-          // الدالة تنشئ المخزن وتجعل هذا المستخدم عضواً فيه وتعيد warehouse_id وtenant_id.
-          const wres = await client.rpc("register_warehouse_v2", { p_name: "المخزن الرئيسي" });
-          if (!wres.error && wres.data && wres.data.warehouse_id) {
-            if (!ctx) ctx = {};
-            ctx.warehouse_id = wres.data.warehouse_id; ctx.tenant_id = wres.data.tenant_id; ctx.warehouse_name = "المخزن الرئيسي"; ctx.authenticated = true; ctx.user_id = user.id;
-          }
-        } else if (wh.data && wh.data[0]) {
-          try { await client.from('user_warehouses').insert([{ user_id: user.id, warehouse_id: wh.data[0].id }]); } catch(e){}
-          if (!ctx) ctx = {};
-          ctx.warehouse_id = wh.data[0].id; ctx.tenant_id = wh.data[0].tenant_id; ctx.warehouse_name = wh.data[0].name; ctx.authenticated = true; ctx.user_id = user.id;
-        }
+      const scope = await scopeFromMembership(client, user);
+      if (scope) {
+        ctx = Object.assign(ctx || {}, scope);
       }
     } catch(e){}
     if (ctx && !ctx.warehouse_id) {
@@ -3945,6 +3944,22 @@ function moduleCardsHtml() {
 // --- إدارة الموظفين والصلاحيات داخل المخزن (مدير المخزن) ---
 let teamState = { members: [], roles: [], catalog: [], editingId: null, flash: "", search: "", filterRole: "" };
 
+// دوال RBAC على الخادم (rbac_my_context/team_upsert_member) غير موجودة في
+// قاعدة 20261108؛ كانت الأزرار تنادي دوال غير معرّفة فترمي ReferenceError.
+// نعلن الحالة في الصفحة بدل الخطأ الصامت.
+function rbacUnavailable(kind) {
+  const msg = kind === "toggle"
+    ? "تعليق أو تفعيل العضو غير متاح: يحتاج الدالة team_upsert_member وهي غير موجودة في قاعدة البيانات الحالية."
+    : "عرض الصلاحيات الفعلية غير متاح: يحتاج الدالة rbac_my_context وهي غير موجودة في قاعدة البيانات الحالية.";
+  const panel = document.getElementById("team-effective-panel");
+  if (panel) {
+    panel.innerHTML = `<div class="card" style="background:#fef3c7;color:#92400e;">${esc(msg)}</div>`;
+  } else {
+    alert(msg);
+  }
+}
+window.rbacUnavailable = rbacUnavailable;
+
 function teamFlags(source) {
   const flags = {};
   const src = (source && typeof source === "object") ? source : {};
@@ -3969,15 +3984,24 @@ async function loadTeamSection(body, client) {
   let roles = [];
   let catalog = [];
   let loadError = "";
+  let membersError = "";
 
   try {
     const [m, r, p] = await Promise.all([
       client.rpc("team_list", { p_warehouse: warehouseId }),
-      client.from("roles").select("id,name,name_ar").order("name"),
-      client.from("permissions").select("name,description,category").order("category"),
+      // الأعمدة الفعلية: roles(code,name) وpermissions(code,module,description)
+      client.from("roles").select("id,code,name").order("name"),
+      client.from("permissions").select("code,module,description").order("module"),
     ]);
-    if (m && m.error) loadError = m.error.message;
+    // غياب team_list لا يمنع عرض الأدوار والصلاحيات، فيُعلن كتنبيه لا كصفحة خطأ
+    if (m && m.error) {
+      membersError = (m.error.code === "PGRST202" || /team_list/.test(m.error.message || ""))
+        ? "قائمة الأعضاء تحتاج الدالة team_list وهي غير موجودة في قاعدة البيانات الحالية."
+        : m.error.message;
+    }
     members = (m && Array.isArray(m.data)) ? m.data : [];
+    if (r && r.error) loadError = r.error.message;
+    if (p && p.error) loadError = p.error.message;
     roles = (r && Array.isArray(r.data)) ? r.data : [];
     catalog = (p && Array.isArray(p.data)) ? p.data : [];
   } catch (e) {
@@ -3987,6 +4011,7 @@ async function loadTeamSection(body, client) {
   teamState.members = members;
   teamState.roles = roles;
   teamState.catalog = catalog;
+  teamState.membersError = membersError;
 
   if (loadError) {
     body.innerHTML = sectionErrorHtml("تعذر تحميل فريق المخزن: " + loadError);
@@ -3997,13 +4022,13 @@ async function loadTeamSection(body, client) {
   const granted = teamFlags(editing && editing.permissions);
 
   const roleOptions = roles.map((r) => {
-    const selected = editing && editing.role_name === r.name ? " selected" : "";
-    return `<option value="${esc(r.name)}"${selected}>${esc(r.name_ar || r.name)}</option>`;
+    const selected = editing && (editing.role_name === r.code || editing.role_name === r.name) ? " selected" : "";
+    return `<option value="${esc(r.code)}"${selected}>${esc(r.name || r.code)}</option>`;
   }).join("");
 
   const byCategory = {};
   catalog.forEach((p) => {
-    const c = p.category || "عام";
+    const c = p.module || "عام";
     if (!byCategory[c]) byCategory[c] = [];
     byCategory[c].push(p);
   });
@@ -4014,8 +4039,8 @@ async function loadTeamSection(body, client) {
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0.25rem;">
         ${byCategory[c].map((p) => `
           <label style="display:flex;gap:0.4rem;align-items:center;font-size:0.9rem;">
-            <input type="checkbox" data-team-perm="${esc(p.name)}"${granted[p.name] ? " checked" : ""}${canEdit ? "" : " disabled"} />
-            <span title="${esc(p.name)}">${esc(p.description || p.name)}</span>
+            <input type="checkbox" data-team-perm="${esc(p.code)}"${granted[p.code] ? " checked" : ""}${canEdit ? "" : " disabled"} />
+            <span title="${esc(p.code)}">${esc(p.description || p.code)}</span>
           </label>`).join("")}
       </div>
     </fieldset>`).join("");
@@ -4034,11 +4059,11 @@ async function loadTeamSection(body, client) {
     const isSelf = !!(__permCtx && __permCtx.user_id === m.user_id);
     const active = m.is_active !== false;
     const login = m.username ? ("@" + m.username) : (m.email || "—");
-    const effectiveBtn = `<button class="btn secondary" type="button" onclick="rbacShowEffective('${esc(m.user_id)}')">🔐 الصلاحيات</button>`;
+    const effectiveBtn = `<button class="btn secondary" type="button" onclick="rbacUnavailable('effective')">🔐 الصلاحيات</button>`;
     const actions = (canEdit && !isSelf)
       ? `<button class="btn" type="button" data-team-edit="${esc(m.user_id)}">تعديل</button>
          ${effectiveBtn}
-         <button class="btn secondary" type="button" onclick="rbacToggleMember('${esc(m.user_id)}', ${active ? "false" : "true"})" style="color:${active ? "#b91c1c" : "#065f46"};">${active ? "إيقاف" : "تفعيل"}</button>
+         <button class="btn secondary" type="button" onclick="rbacUnavailable('toggle')" style="color:${active ? "#b91c1c" : "#065f46"};">${active ? "إيقاف" : "تفعيل"}</button>
          <button class="btn" type="button" data-team-remove="${esc(m.user_id)}" style="background:#dc2626;color:#fff;">إزالة</button>`
       : effectiveBtn;
     return `
@@ -4053,6 +4078,7 @@ async function loadTeamSection(body, client) {
   }).join("");
 
   body.innerHTML = `
+    ${teamState.membersError ? `<div class="card" style="background:#fef3c7;color:#92400e;margin-bottom:1rem;">${esc(teamState.membersError)}</div>` : ""}
     ${teamState.flash ? `<div class="card" style="background:#ecfdf5;color:#065f46;margin-bottom:1rem;">${esc(teamState.flash)}</div>` : ""}
     <div class="card" style="margin-bottom:1rem;">
       <h3 style="margin-top:0;">${editing ? "✏️ تعديل عضو" : "➕ إضافة موظف للمخزن"}</h3>
@@ -4065,7 +4091,7 @@ async function loadTeamSection(body, client) {
         <input class="input" id="team-search" type="search" placeholder="بحث بالاسم أو اسم المستخدم أو الدور…" value="${esc(teamState.search || "")}" style="min-width:220px;" />
         <select class="input" id="team-role-filter">
           <option value="">كل الأدوار</option>
-          ${roles.map((r) => `<option value="${esc(r.name)}"${teamState.filterRole === r.name ? " selected" : ""}>${esc(r.name_ar || r.name)}</option>`).join("")}
+          ${roles.map((r) => `<option value="${esc(r.code)}"${teamState.filterRole === r.code ? " selected" : ""}>${esc(r.name || r.code)}</option>`).join("")}
         </select>
       </div>
       <p class="muted" style="font-size:0.85rem;">صلاحيات الدور تُمنح تلقائيًا. المربعات هنا لصلاحيات إضافية خاصة بهذا الموظف داخل هذا المخزن فقط.</p>
@@ -4204,8 +4230,8 @@ async function loadStaffNewSection(body, client) {
   let catalog = [];
   try {
     const [r, p] = await Promise.all([
-      client.from("roles").select("id,name,name_ar").order("name"),
-      client.from("permissions").select("name,description,category").order("category"),
+      client.from("roles").select("id,code,name").order("name"),
+      client.from("permissions").select("code,module,description").order("module"),
     ]);
     roles = (r && Array.isArray(r.data)) ? r.data : [];
     catalog = (p && Array.isArray(p.data)) ? p.data : [];
@@ -4213,7 +4239,7 @@ async function loadStaffNewSection(body, client) {
 
   const byCategory = {};
   catalog.forEach((p) => {
-    const c = p.category || "عام";
+    const c = p.module || "عام";
     if (!byCategory[c]) byCategory[c] = [];
     byCategory[c].push(p);
   });
@@ -4224,13 +4250,13 @@ async function loadStaffNewSection(body, client) {
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0.25rem;">
         ${byCategory[c].map((p) => `
           <label style="display:flex;gap:0.4rem;align-items:center;font-size:0.9rem;">
-            <input type="checkbox" data-staff-perm="${esc(p.name)}" />
-            <span title="${esc(p.name)}">${esc(p.description || p.name)}</span>
+            <input type="checkbox" data-staff-perm="${esc(p.code)}" />
+            <span title="${esc(p.code)}">${esc(p.description || p.code)}</span>
           </label>`).join("")}
       </div>
     </fieldset>`).join("");
 
-  const roleOptions = roles.map((r) => `<option value="${esc(r.name)}">${esc(r.name_ar || r.name)}</option>`).join("");
+  const roleOptions = roles.map((r) => `<option value="${esc(r.code)}">${esc(r.name || r.code)}</option>`).join("");
 
   body.innerHTML = `
     <form class="card" id="staff-form" style="display:flex;flex-direction:column;gap:0.75rem;">
