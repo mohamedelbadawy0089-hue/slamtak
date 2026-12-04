@@ -8,6 +8,8 @@
   let payments = [];
   let suppliers = [];
   let pendingInvoices = [];
+  // معرّف الدفعة قيد التعديل، أو null للإدراج. النافذة وحدها تضبطه.
+  let editingPaymentId = null;
 
   function esc(str) {
     if (!str) return '';
@@ -360,29 +362,10 @@
     }
   };
 
-  window.editPayment = async function(paymentId) {
-    const client = getSupabaseClient();
-    if (!client) {
-      showNotification('خطأ في الاتصال', 'error');
-      return;
-    }
-
-    try {
-      const res = await client.from('payments').select('*').eq('id', paymentId).single();
-      if (!res.data) {
-        showNotification('الدفعة غير موجودة', 'error');
-        return;
-      }
-
-      showAddPaymentModal(res.data);
-    } catch (e) {
-      console.error('Error:', e);
-      showNotification('خطأ: ' + (e.message || 'فشل الجلب'), 'error');
-    }
-  };
-
   window.showAddPaymentModal = function(paymentData) {
     const isEdit = !!paymentData;
+    // مصدر الحقيقة الوحيد: بلا صف ⇒ إدراج، وبصف ⇒ تحديث هذا الصف.
+    editingPaymentId = isEdit ? paymentData.id : null;
 
     const overlay = document.createElement('div');
     overlay.id = 'payment-modal-overlay';
@@ -473,15 +456,6 @@
     `;
 
     document.body.appendChild(overlay);
-
-    if (isEdit) {
-      document.getElementById('edit-payment-supplier').value = paymentData.supplier_id;
-      document.getElementById('edit-payment-amount').value = paymentData.amount;
-      document.getElementById('edit-payment-method').value = paymentData.method || 'cash';
-      document.getElementById('edit-payment-account').value = paymentData.account_number || '';
-      document.getElementById('edit-payment-cheque').value = paymentData.cheque_number || '';
-      document.getElementById('edit-payment-notes').value = paymentData.notes || '';
-    }
   };
 
   window.closePaymentModal = function() {
@@ -489,80 +463,7 @@
     if (overlay) overlay.remove();
   };
 
-  window.savePayment = async function(event) {
-    event.preventDefault();
-
-    // تحديد أي نموذج كان مفتوحاً
-    const isEdit = !!editingPaymentId;
-    const supplierId = document.getElementById(isEdit ? 'edit-payment-supplier' : 'payment-supplier').value;
-    const amount = parseFloat(document.getElementById(isEdit ? 'edit-payment-amount' : 'payment-amount').value);
-    const method = document.getElementById(isEdit ? 'edit-payment-method' : 'payment-method').value;
-
-    if (!supplierId) {
-      showNotification('يجب اختيار مورد', 'warning');
-      return;
-    }
-
-    if (!amount || amount <= 0) {
-      showNotification('يجب إدخال مبلغ الدفعة', 'warning');
-      return;
-    }
-
-    const client = getSupabaseClient();
-    if (!client) {
-      showNotification('خطأ في الاتصال', 'error');
-      return;
-    }
-
-    try {
-      let result;
-      if (isEdit) {
-        result = await client.from('payments').update({
-          supplier_id: supplierId,
-          amount: amount,
-          method: method,
-          account_number: (paymentData?.method === 'bank_transfer' || method === 'bank_transfer') ?
-            document.getElementById('edit-payment-account').value.trim() || null : null,
-          cheque_number: (paymentData?.method === 'cheque' || method === 'cheque') ?
-            document.getElementById('edit-payment-cheque').value.trim() || null : null,
-          notes: (document.getElementById('edit-payment-notes').value || '').trim() || null,
-        }).eq('id', editingPaymentId);
-      } else {
-        result = await client.from('payments').insert({
-          id: crypto.randomUUID ? crypto.randomUUID() : 'PAY-' + Date.now().toString(36),
-          supplier_id: supplierId,
-          amount: amount,
-          method: method,
-          account_number: method === 'bank_transfer' ? (document.getElementById('payment-account')?.value.trim() || null) : null,
-          cheque_number: method === 'cheque' ? (document.getElementById('payment-cheque')?.value.trim() || null) : null,
-          notes: (document.getElementById('payment-notes')?.value || '').trim() || null,
-          created_at: new Date().toISOString(),
-          reference_type: 'purchase_order',
-        });
-      }
-
-      if (result.error) {
-        console.error('Error:', result.error);
-        showNotification('خطأ: ' + (result.error.message || 'فشل العملية'), 'error');
-        return;
-      }
-
-      showNotification(isEdit ? 'تم تحديث الدفعة ✓' : 'تم تسجيل الدفعة ✓', 'success');
-      closePaymentModal();
-      loadData();
-    } catch (e) {
-      console.error('Error:', e);
-      showNotification('خطأ: ' + (e.message || 'فشل العملية'), 'error');
-    }
-  };
-
-  let editingPaymentId = null;
-  let editingPaymentData = null;
-
-  // تعديل يحتاج تعديل متغير
-  const originalEditPayment = window.editPayment;
   window.editPayment = async function(paymentId) {
-    editingPaymentId = paymentId;
     const client = getSupabaseClient();
     if (!client) {
       showNotification('خطأ في الاتصال', 'error');
@@ -575,7 +476,6 @@
         showNotification('الدفعة غير موجودة', 'error');
         return;
       }
-      editingPaymentData = res.data;
       window.showAddPaymentModal(res.data);
     } catch (e) {
       console.error('Error:', e);
@@ -642,7 +542,6 @@
       showNotification(editingPaymentId ? 'تم تحديث الدفعة ✓' : 'تم تسجيل الدفعة ✓', 'success');
       closePaymentModal();
       editingPaymentId = null;
-      editingPaymentData = null;
       loadData();
     } catch (e) {
       console.error('Error:', e);

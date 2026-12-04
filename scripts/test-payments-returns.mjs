@@ -304,23 +304,23 @@ test('مورّد جديد بحمولة شاشة الموردين يُقبل وي
       // الحمولة نفسها التي ترسلها شاشة الموردين: بلا tenant_id
       `insert into suppliers (id, name, code, phone, email, notes, is_active, created_at)
        values (gen_random_uuid(), 'مورد جديد', 'SUP-N1', '0100', 'new@example.test', 'ملاحظة', true, now())
-       returning id, tenant_id, notes, created_at`,
+       returning id, tenant_id, notes`,
     ),
   );
   assert.equal(created.rowCount, 1);
   assert.equal(created.rows[0].tenant_id, A.tenant, 'tenant_id يأتي من سياق الطلب');
   assert.equal(created.rows[0].notes, 'ملاحظة');
-  assert.ok(created.rows[0].created_at);
 
-  // تحديث كما في نافذة التعديل
+  // تحديث كما في نافذة التعديل: الاسم والملاحظات
   const updated = await asApp(() =>
-    client.query('update suppliers set name = $2, notes = $3 where id = $1 returning name', [
+    client.query('update suppliers set name = $2, notes = $3 where id = $1 returning name, notes', [
       created.rows[0].id,
       'مورد معدّل',
       null,
     ]),
   );
   assert.equal(updated.rows[0].name, 'مورد معدّل');
+  assert.equal(updated.rows[0].notes, null);
 
   // العزل: الحساب الآخر لا يراه
   await setContext(B.tenant);

@@ -12,19 +12,19 @@
 -- app.current_tenant_id())`، فأي قيمة يرسلها العميل بنفسه تُقارن بالسياق وترفض
 -- إن خالفته؛ والقيمة الافتراضية تُعبَّأ من السياق نفسه لا من الجسم.
 --
--- وشاشة المورّدين تكتب `notes` و`created_at`: الأول غير موجود في 0001، والثاني
--- كذلك، فكان الإدراج يفشل حتى بعد إصلاح tenant_id. `name_ar` أزيل من الشاشة
--- ولم يُضف عمودًا: `suppliers.name` هو الاسم العربي أصلًا (ADR-029/030).
+-- وشاشة المورّدين تكتب `notes` و`created_at`، ولا وجود لهما في 0001، فكان
+-- الإدراج يفشل حتى بعد إصلاح tenant_id. `name_ar` أزيل من الشاشة ولم يُضف
+-- عمودًا: `suppliers.name` هو الاسم العربي أصلًا (ADR-029/030، والتفاصيل في
+-- ADR-032).
 -- ============================================================================
 
 ALTER TABLE public.suppliers
   ADD COLUMN IF NOT EXISTS notes      text,
   ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 
-COMMENT ON COLUMN public.suppliers.notes IS
-  'ملاحظات حرة على المورّد كما تكتبها شاشة الموردين.';
-
 -- ------------------------------------------------- tenant_id من سياق الطلب
+-- جداول 0009 الثلاثة لها هذا الافتراضي نفسه، فإعادة ضبطه عليها ليست تغييرًا؛
+-- لذلك نمرّ على كل جدول فيه `tenant_id` بلا استثناء بدل الاستعلام عن pg_attrdef.
 DO $$
 DECLARE r record;
 BEGIN
@@ -36,10 +36,6 @@ BEGIN
        AND EXISTS (SELECT 1 FROM pg_attribute a
                     WHERE a.attrelid = c.oid AND a.attname = 'tenant_id'
                       AND NOT a.attisdropped)
-       -- لا نلمس عمودًا له افتراضي بالفعل (جداول 0009)
-       AND NOT EXISTS (SELECT 1 FROM pg_attrdef d
-                        JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
-                       WHERE d.adrelid = c.oid AND a.attname = 'tenant_id')
   LOOP
     EXECUTE format(
       'ALTER TABLE public.%I ALTER COLUMN tenant_id SET DEFAULT app.current_tenant_id()',
