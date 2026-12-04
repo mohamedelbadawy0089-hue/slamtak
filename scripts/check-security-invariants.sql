@@ -22,7 +22,7 @@ FROM (VALUES
    'BYPASSRLS على دور تطبيقي يُلغي كل العزل'),
 
   -- ------------------------------------------------------------- عدّ الكتالوج
-  ('جداول public', '41',
+  ('جداول public', '44',
    (SELECT count(*)::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public' AND c.relkind = 'r'),
    'انحراف العدد يعني هجرة ناقصة أو جدولًا أُضيف بلا سياسة'),
@@ -32,7 +32,7 @@ FROM (VALUES
      WHERE n.nspname = 'platform' AND c.relkind = 'r'),
    'خطط/اشتراكات/فواتير المنصة'),
 
-  ('عدد السياسات', '46',
+  ('عدد السياسات', '49',
    (SELECT count(*)::text FROM pg_policies WHERE schemaname = 'public'),
    'حذف سياسة سهوًا = جدول مفتوح أو مغلق بالكامل'),
 
@@ -44,12 +44,12 @@ FROM (VALUES
    (SELECT count(*)::text FROM platform.plans),
    'خطة free وحدها في النسخة الحالية'),
 
-  ('دوال مخطط app', '18',
+  ('دوال مخطط app', '19',
    (SELECT count(*)::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
      WHERE n.nspname = 'app'),
-   'دوال السياق + الحركات + الترقيم + التحقق + تخصيص FEFO + حارس الصرف + ترحيل البيع (متعدد الأسطر وغلاف السطر الواحد) + استلام البضاعة (بأمر شراء أو بدونه)'),
+   'دوال السياق + الحركات + الترقيم + التحقق + تخصيص FEFO + حارس الصرف + ترحيل البيع (متعدد الأسطر وغلاف السطر الواحد) + استلام البضاعة (بأمر شراء أو بدونه) + رقم المرتجعة'),
 
-  ('مشغّلات حماية المخزن', '36',
+  ('مشغّلات حماية المخزن', '39',
    (SELECT count(*)::text FROM pg_trigger t
       JOIN pg_class c ON c.oid = t.tgrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -81,13 +81,13 @@ FROM (VALUES
    'حذفه أو تعطيله (REPLICA/DISABLE) أو توسيع شرط WHEN يُعيد فتح صرف المنتهي/المحجوب، ولا يراه إلا هذا الفحص المجدول على الإنتاج'),
 
   -- ------------------------------------------------------------------- RLS
-  ('جداول عليها RLS مفعّلة', '40',
+  ('جداول عليها RLS مفعّلة', '43',
    (SELECT count(*)::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity
        AND c.relname <> 'permissions'),
    'كل جدول تجاري محمي؛ permissions كتالوج عام للقراءة فقط'),
 
-  ('جداول عليها FORCE RLS', '40',
+  ('جداول عليها FORCE RLS', '43',
    (SELECT count(*)::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relforcerowsecurity
        AND c.relname <> 'permissions'),
@@ -241,7 +241,7 @@ FROM (VALUES
    'دور الهجرة يحتاج DDL على المخططات الثلاثة'),
 
   -- ------------------------------------------------ تغطية منح التطبيق على الجداول
-  ('SELECT لـ slamtak_app على جداول public', '41',
+  ('SELECT لـ slamtak_app على جداول public', '44',
    (SELECT count(DISTINCT c.oid)::text FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
       CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, '{}'::aclitem[])) a
@@ -250,7 +250,7 @@ FROM (VALUES
        AND r.rolname = 'slamtak_app' AND a.privilege_type = 'SELECT'),
    'كل جدول يجب أن يُقرأ وفق سياساته'),
 
-  ('INSERT لـ slamtak_app على جداول public', '40',
+  ('INSERT لـ slamtak_app على جداول public', '43',
    (SELECT count(DISTINCT c.oid)::text FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
       CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, '{}'::aclitem[])) a
@@ -259,7 +259,7 @@ FROM (VALUES
        AND r.rolname = 'slamtak_app' AND a.privilege_type = 'INSERT'),
    'permissions استثناء: كتالوج للقراءة فقط'),
 
-  ('UPDATE لـ slamtak_app على جداول public', '38',
+  ('UPDATE لـ slamtak_app على جداول public', '41',
    (SELECT count(DISTINCT c.oid)::text FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
       CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, '{}'::aclitem[])) a
@@ -268,7 +268,7 @@ FROM (VALUES
        AND r.rolname = 'slamtak_app' AND a.privilege_type = 'UPDATE'),
    'أقل من INSERT: الأرصدة والسجلات وpermissions بلا تعديل'),
 
-  ('DELETE لـ slamtak_app على جداول public', '36',
+  ('DELETE لـ slamtak_app على جداول public', '39',
    (SELECT count(DISTINCT c.oid)::text FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
       CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, '{}'::aclitem[])) a

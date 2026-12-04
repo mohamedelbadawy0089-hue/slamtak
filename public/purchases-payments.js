@@ -291,7 +291,7 @@
           <td style="padding:0.5rem;font-size:0.85rem;">${esc(p.account_number || p.cheque_number || p.reference || '—')}</td>
           <td style="padding:0.5rem;font-size:0.85rem;color:#666;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.notes || '—')}</td>
           <td style="padding:0.5rem;text-align:center;">
-            <button class="btn small" onclick="editPayment(${p.id})" style="background:#f59e0b;color:white;">✏️ تعديل</button>
+            <button class="btn small" onclick="editPayment('${p.id}')" style="background:#f59e0b;color:white;">✏️ تعديل</button>
           </td>
         </tr>
       `;

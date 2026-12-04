@@ -266,8 +266,8 @@
             }
           </td>
           <td style="padding:0.5rem;text-align:center;">
-            <button class="btn small" onclick="editReturn(${ret.id})" style="background:#f59e0b;color:white;">✏️ تعديل</button>
-            <button class="btn small" onclick="viewReturn(${ret.id})" style="background:#667eea;color:white;">عرض</button>
+            <button class="btn small" onclick="editReturn('${ret.id}')" style="background:#f59e0b;color:white;">✏️ تعديل</button>
+            <button class="btn small" onclick="viewReturn('${ret.id}')" style="background:#667eea;color:white;">عرض</button>
           </td>
         </tr>
       `;
@@ -285,7 +285,7 @@
     const filtered = returnsList.filter(r => {
       const supplier = r.supplier;
       return (
-        (r.number || '').toLowerCase().includes(query.toLowerCase()) ||
+        (r.doc_number || '').toLowerCase().includes(query.toLowerCase()) ||
         (supplier && (supplier.name || '').toLowerCase().includes(query.toLowerCase())) ||
         (supplier && (supplier.code || '').toLowerCase().includes(query.toLowerCase())) ||
         (r.reason || '').toLowerCase().includes(query.toLowerCase()) ||
@@ -341,8 +341,8 @@
             <span class="badge badge-success badge-sm">✅ مكتملة</span>
           </td>
           <td style="padding:0.5rem;text-align:center;">
-            <button class="btn small" onclick="editReturn(${ret.id})" style="background:#f59e0b;color:white;">✏️</button>
-            <button class="btn small" onclick="viewReturn(${ret.id})" style="background:#667eea;color:white;">عرض</button>
+            <button class="btn small" onclick="editReturn('${ret.id}')" style="background:#f59e0b;color:white;">✏️</button>
+            <button class="btn small" onclick="viewReturn('${ret.id}')" style="background:#667eea;color:white;">عرض</button>
           </td>
         </tr>
       `;

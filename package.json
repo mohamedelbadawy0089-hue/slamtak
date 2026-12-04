@@ -21,7 +21,8 @@
     "test:start": "node --test scripts/test-start-traversal.mjs scripts/test-start-symlink-guard.mjs",
     "test:isolation": "node --test scripts/test-warehouse-isolation.mjs",
     "test:prices": "node --test scripts/test-price-backfill.mjs",
-    "test:receipts": "node --test scripts/test-post-receipt.mjs"
+    "test:receipts": "node --test scripts/test-post-receipt.mjs",
+    "test:purchasing-entities": "node --test scripts/test-payments-returns.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0",
