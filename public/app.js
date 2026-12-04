@@ -1804,13 +1804,30 @@ async function loadSectionData(routePath, title) {
         try {
           // الجداول الفعلية في هذا المخطط: employees وpayroll_runs (0012).
           // departments وleave_requests غير موجودتين، فكان عدّادهما صفرًا دائمًا.
-          const countOf = (q) => q.then((r) => (r && !r.error ? (r.count || 0) : "—")).catch(() => "—");
+          // countOf يجمع تفاصيل العدّاد في مكان واحد؛ head بلا صفوف، و«—» عند الفشل.
+          const countOf = (table, filter) => {
+            let q = client.from(table).select("id", { count: "exact", head: true });
+            if (filter) q = filter(q);
+            return q.then((r) => (r && !r.error ? r.count || 0 : "—")).catch(() => "—");
+          };
           const [empRes, activeRes, runsRes, openRunsRes] = await Promise.all([
-            countOf(client.from("employees").select("id", { count: "exact", head: true })),
-            countOf(client.from("employees").select("id", { count: "exact", head: true }).eq("is_active", true)),
-            countOf(client.from("payroll_runs").select("id", { count: "exact", head: true })),
-            countOf(client.from("payroll_runs").select("id", { count: "exact", head: true }).in("status", ["draft", "pending_approval"]))
+            countOf("employees"),
+            countOf("employees", (q) => q.eq("is_active", true)),
+            countOf("payroll_runs"),
+            countOf("payroll_runs", (q) => q.in("status", ["draft", "pending_approval"]))
           ]);
+          // روابط فقط للشاشات التي لها جداول فعلية (employees وpayroll)؛ البقية
+          // تعلن حالتها في مكانها بدل إرسال المستخدم إلى صفحة قيد الإعداد.
+          const hrCards = [
+            { href: "/hr/employees", icon: "👥", title: "إدارة الموظفين", desc: "سجل موظفي الحساب وربطه بالصلاحيات" },
+            { href: "/hr/payroll", icon: "💰", title: "الرواتب والمرتبات", desc: "مسيرات الرواتب والبدلات والخصومات والتسويات" },
+            { icon: "⏰", title: "الحضور والانصراف", desc: "تسجيل الحضور، التأخير، العمل الإضافي، الورديات" },
+            { icon: "🌴", title: "الإجازات والأذونات", desc: "طلبات الإجازة، الأرصدة، الموافقات" },
+            { icon: "🎯", title: "التوظيف", desc: "الوظائف الشاغرة، المرشحون، المقابلات" },
+            { icon: "⭐", title: "تقييم الأداء", desc: "الأهداف، التقييم، التطوير" },
+            { icon: "💼", title: "العهد والأجهزة", desc: "تسليم واستلام العهد" },
+            { icon: "🏢", title: "التنظيم الإداري", desc: "الشركات، الأقسام، المسميات الوظيفية" },
+          ];
           body.innerHTML = `
             <div style="background:linear-gradient(135deg,#667eea,#764ba2);color:white;padding:1.5rem;margin-bottom:1rem;text-align:center;border-radius:12px;">
               <h2 style="margin:0;">👥 نظام الموارد البشرية HRM متكامل</h2>
@@ -1823,14 +1840,9 @@ async function loadSectionData(routePath, title) {
               <div class="card" style="text-align:center;background:#fef3c7;"><h3 style="color:#f59e0b;">${openRunsRes}</h3><p class="muted">مسيرات غير معتمدة</p></div>
             </div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1rem;margin-bottom:1rem;">
-              <a class="card link-card" data-link href="/hr/employees"><h3>👥 إدارة الموظفين</h3><p class="muted">ملفات الموظفين، العقود، المستندات، الحركات الوظيفية</p></a>
-              <a class="card link-card" data-link href="/hr/attendance"><h3>⏰ الحضور والانصراف</h3><p class="muted">تسجيل الحضور، التأخير، العمل الإضافي، الورديات</p></a>
-              <a class="card link-card" data-link href="/hr/leaves"><h3>🌴 الإجازات والأذونات</h3><p class="muted">طلبات الإجازة، الأرصدة، الموافقات</p></a>
-              <a class="card link-card" data-link href="/hr/payroll"><h3>💰 الرواتب والمرتبات</h3><p class="muted">مسيرات الرواتب، البدلات، الخصومات، قسائم الراتب</p></a>
-              <a class="card link-card" data-link href="/hr/recruitment"><h3>🎯 التوظيف</h3><p class="muted">الوظائف الشاغرة، المرشحون، المقابلات</p></a>
-              <a class="card link-card" data-link href="/hr/performance"><h3>⭐ تقييم الأداء</h3><p class="muted">الأهداف، التقييم، التطوير</p></a>
-              <a class="card link-card" data-link href="/hr/assets"><h3>💼 العهد والأجهزة</h3><p class="muted">تسليم واستلام العهد</p></a>
-              <a class="card link-card" data-link href="/hr/departments"><h3>🏢 التنظيم الإداري</h3><p class="muted">الشركات، الأقسام، المسميات الوظيفية</p></a>
+              ${hrCards.map((c) => (c.href
+                ? `<a class="card link-card" data-link href="${c.href}"><h3>${c.icon} ${c.title}</h3><p class="muted">${c.desc}</p></a>`
+                : `<div class="card" style="opacity:0.65;"><h3>${c.icon} ${c.title}</h3><p class="muted">${c.desc}</p><span style="font-size:0.8rem;color:#b45309;">🚧 قيد الإنشاء — لا جدول لها في قاعدة البيانات بعد</span></div>`)).join("")}
             </div>
           `;
         } catch (e) {
