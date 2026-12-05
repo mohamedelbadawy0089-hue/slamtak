@@ -4109,7 +4109,7 @@ async function loadTeamSection(body, client) {
     const actions = (canEdit && !isSelf)
       ? `<button class="btn" type="button" data-team-edit="${esc(m.user_id)}">تعديل</button>
          ${effectiveBtn}
-         <button class="btn secondary" type="button" onclick="rbacUnavailable('toggle')" style="color:${active ? "#b91c1c" : "#065f46"};">${active ? "إيقاف" : "تفعيل"}</button>
+         <button class="btn secondary" type="button" data-team-toggle="${esc(m.user_id)}" data-team-active="${active ? "true" : "false"}" style="color:${active ? "#b91c1c" : "#065f46"};">${active ? "إيقاف" : "تفعيل"}</button>
          <button class="btn" type="button" data-team-remove="${esc(m.user_id)}" style="background:#dc2626;color:#fff;">إزالة</button>`
       : effectiveBtn;
     return `
@@ -4220,6 +4220,25 @@ async function loadTeamSection(body, client) {
       // الإزالة تمر بدالة محروسة تسحب الدور والصلاحيات ثم العضوية
       const res = await client.rpc("team_remove_member", { p_user_id: uid });
       teamState.flash = (res && res.error) ? ("تعذر الإزالة: " + res.error.message) : "تم إزالة الموظف من المخزن.";
+      if (teamState.editingId === uid) teamState.editingId = null;
+      loadTeamSection(body, client);
+    });
+  });
+
+  body.querySelectorAll("[data-team-toggle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const uid = btn.getAttribute("data-team-toggle");
+      const active = btn.getAttribute("data-team-active") === "true";
+      const verb = active ? "إيقاف" : "تفعيل";
+      const note = active
+        ? "سيتوقف دخوله لبيانات المخزن حتى تعيد تفعيله."
+        : "سيستعيد وضعه السابق (دوره وصلاحياته كما كانت).";
+      if (!confirm(verb + " هذا الموظف؟ " + note)) return;
+      btn.disabled = true;
+      const res = await client.rpc("team_set_member_status", { p_user_id: uid, p_active: !active });
+      teamState.flash = (res && res.error)
+        ? ("تعذر " + verb + " العضو: " + res.error.message)
+        : ("تم " + verb + " العضو.");
       if (teamState.editingId === uid) teamState.editingId = null;
       loadTeamSection(body, client);
     });
