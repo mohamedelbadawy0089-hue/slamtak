@@ -435,23 +435,23 @@ async function verifySession() {
       access_token: s.access_token,
     };
 
-    // جلب العضوية الحقيقية والفعليّة فقط من user_warehouses - بدون أي افتراضات
+    // العضوية من tenant_memberships (لا user_warehouses المفقود)، والدور من user_roles
     try {
-      const uw = await client.from('user_warehouses')
-        .select('tenant_id, warehouse_id, is_default, role_id, role:roles(name), created_at')
+      const uw = await client.from('tenant_memberships')
+        .select('tenant_id, warehouse_id, status, created_at, warehouse:warehouses(name)')
         .eq('user_id', user.id)
         .order('created_at', { ascending: true })
         .limit(20);
       const membershipRows = uw && Array.isArray(uw.data) ? uw.data : [];
       if (membershipRows.length) {
-        // الاعتماد على العضوية الفعلية الوحيدة أو الأولى حسب السجل الحقيقي
         const preferred = membershipRows[0];
         appSession.tenant_id = preferred.tenant_id || "";
         appSession.warehouse_id = preferred.warehouse_id || "";
-        // الدور الحقيقي يحدد اللوحة بدقة
-        const roleName = pickRoleName(preferred);
-        if (roleName) appSession.role = roleName;
-        appSession.memberships = membershipRows.map((r) => ({ tenant_id: r.tenant_id, warehouse_id: r.warehouse_id, role: pickRoleName(r) }));
+        appSession.membership_status = preferred.status || "";
+        const rolesRes = await client.from('user_roles').select('role:roles(code,name)').eq('user_id', user.id);
+        const roleNames = ((rolesRes && rolesRes.data) || []).map((r) => pickRoleName(r)).filter(Boolean);
+        if (roleNames.length) appSession.role = roleNames[0];
+        appSession.memberships = membershipRows.map((r) => ({ tenant_id: r.tenant_id, warehouse_id: r.warehouse_id, status: r.status, role: roleNames[0] || "" }));
       }
     } catch(e) {}
     appSession.tenant_id = appSession.tenant_id || "";
@@ -568,7 +568,7 @@ function setSession(s) {
 }
 function clearSession() { try { localStorage.removeItem("session"); } catch (_) { /* تخزين محجوب */ } }
 
-// --- نظام الصلاحيات (RBAC): الدور والصلاحيات من user_warehouses + roles ---
+// --- نظام الصلاحيات (RBAC): الدور والصلاحيات من العضوية + الأدوار ---
 // الفرض الحقيقي على الخادم (RLS + has_permission)؛ هذه الطبقة تُخفي أو تعطّل
 // ما لا يملك المستخدم صلاحيته في الواجهة فقط.
 const ROUTE_PERMISSIONS = [
@@ -583,10 +583,11 @@ const ROUTE_PERMISSIONS = [
   { prefix: "/delivery", perm: "sales.read" },
   { prefix: "/customer-service", perm: "customers.read" },
   { prefix: "/automation", perm: "settings.read" },
-  { prefix: "/team", perm: "users.read" },
-  { prefix: "/team/new", perm: "users.update" },
-  { prefix: "/team/roles", perm: "roles.view" },
-  { prefix: "/team/audit", perm: "audit.view" }
+  // رموز الكتالوج الفعلية (0001): لا users.read/users.update/roles.view/audit.view
+  { prefix: "/team", perm: "users.user.read" },
+  { prefix: "/team/new", perm: "users.user.invite" },
+  { prefix: "/team/roles", perm: "users.role.manage" },
+  { prefix: "/team/audit", perm: "audit.read" }
 ];
 
 const FULL_ACCESS_ROLES = ["super admin", "tenant admin", "super_admin", "tenant_admin", "owner", "manager"];
@@ -616,88 +617,76 @@ function pickRoleName(row) {
   return r.name || "";
 }
 
-// جلب دور المستخدم وصلاحياته من user_warehouses (مع دمج صلاحيات كل مخازنه)
+// سياق الصلاحيات من الجداول الفعلية: tenant_memberships (النطاق والحالة)،
+// user_roles→roles (الأدوار)، role_permissions (صلاحيات الأدوار)،
+// وuser_permission_overrides (allow/deny، وdeny يتغلب).
+// لا user_warehouses في هذا المخطط، وكانت قراءته تفشل فيبقى السياق فارغًا
+// وcan() تسمح بكل شيء لأنها تعمل بلا سياق محمّل.
 async function loadPermissionContext(client, session) {
   if (!client || !session || !session.id) return __permCtx;
   if (__permCtx && __permCtx.user_id === session.id && __permCtx.loaded) return __permCtx;
 
-  const ctx = { user_id: session.id, role: "", permissions: {}, warehouse_id: "", loaded: false, full: false, degraded: false };
+  const ctx = {
+    user_id: session.id, role: "", roleNames: [], roleCodes: [],
+    permissions: {}, denied: {}, warehouse_id: "", tenant_id: "",
+    membership_status: "", loaded: false, full: false, degraded: false,
+  };
 
-  async function fetchRows(withRole) {
-    const select = withRole
-      ? "warehouse_id, permissions, is_default, role_id, role:roles(name)"
-      : "warehouse_id, permissions, is_default, role_id";
-    const res = await client.from("user_warehouses").select(select).eq("user_id", session.id);
-    if (res && res.error) throw res.error;
-    return (res && Array.isArray(res.data)) ? res.data : [];
-  }
-
-  let rows = [];
-  let embedded = true;
   try {
-    rows = await fetchRows(true);
-  } catch (_) {
-    // الجدول قد لا يكشف العلاقة مع roles — نرجع للقراءة بدون دمج
-    embedded = false;
-    try { rows = await fetchRows(false); } catch (__) { rows = []; }
-  }
+    // 1) العضوية: مصدر المخزن والحساب وحالة العضوية
+    const memRes = await client.from("tenant_memberships")
+      .select("tenant_id,warehouse_id,status,warehouse:warehouses(name)")
+      .eq("user_id", session.id).limit(1);
+    if (memRes && memRes.error) throw memRes.error;
+    const mem = (memRes && Array.isArray(memRes.data)) ? (memRes.data[0] || null) : null;
+    if (mem) {
+      ctx.tenant_id = mem.tenant_id || "";
+      ctx.warehouse_id = mem.warehouse_id || "";
+      ctx.membership_status = mem.status || "";
+      ctx.warehouse_name = (mem.warehouse && mem.warehouse.name) || "";
+    }
 
-  rows.forEach((row) => {
-    const flags = (row && row.permissions && typeof row.permissions === "object") ? row.permissions : {};
-    Object.keys(flags).forEach((key) => {
-      const v = flags[key];
-      if (v === true || v === "true" || v === 1 || v === "1") ctx.permissions[key] = true;
-    });
-  });
+    // 2) الأدوار المسندة للمستخدم
+    const roleRes = await client.from("user_roles")
+      .select("role_id,role:roles(code,name)").eq("user_id", session.id);
+    if (roleRes && roleRes.error) throw roleRes.error;
+    const links = ((roleRes && roleRes.data) || []).filter((l) => l && l.role);
+    ctx.roleCodes = links.map((l) => l.role.code).filter(Boolean);
+    ctx.roleNames = links.map((l) => l.role.name).filter(Boolean);
+    const roleIds = links.map((l) => l.role_id).filter(Boolean);
 
-  // 2) صلاحيات الدور من role_permissions (فعالة حتى قبل ضبط صلاحيات JSON للعضوية)
-  const roleIds = rows.map((r) => r && r.role_id).filter(Boolean);
-  if (roleIds.length) {
-    try {
-      const rp = await client
-        .from("role_permissions")
-        .select("role_id, permission:permissions(name)")
-        .in("role_id", roleIds);
+    // 3) صلاحيات الأدوار: role_permissions.permission هو رمز الكتالوج نفسه
+    if (roleIds.length) {
+      const rp = await client.from("role_permissions")
+        .select("role_id,permission").in("role_id", roleIds);
       if (rp && rp.error) throw rp.error;
-      const links = (rp && Array.isArray(rp.data)) ? rp.data : [];
-      links.forEach((link) => {
-        const p = link && link.permission;
-        const name = Array.isArray(p) ? ((p[0] || {}).name || "") : ((p && p.name) || "");
-        if (name) ctx.permissions[name] = true;
+      ((rp && rp.data) || []).forEach((row) => {
+        if (row && row.permission) ctx.permissions[row.permission] = true;
       });
-    } catch (_) {
-      // تعذّر قراءة صلاحيات الدور: لا نحجب الواجهة — الخادم يظل هو الفيصل
-      ctx.degraded = true;
     }
+
+    // 4) الاستثناءات الفردية: deny يسحب حتى ما يمنحه الدور
+    const ovRes = await client.from("user_permission_overrides")
+      .select("permission,effect").eq("user_id", session.id);
+    if (ovRes && ovRes.error) throw ovRes.error;
+    ((ovRes && ovRes.data) || []).forEach((o) => {
+      if (!o || !o.permission) return;
+      if (o.effect === "deny") { delete ctx.permissions[o.permission]; ctx.denied[o.permission] = true; }
+      else if (o.effect === "allow") ctx.permissions[o.permission] = true;
+    });
+
+    // عضوية غير نشطة: لا صلاحيات فعلية (سياق الطلب نفسه لا يُفتح لها)
+    if (mem && mem.status && mem.status !== "active") ctx.permissions = {};
+
+    ctx.role = ctx.roleNames[0] || session.role || "";
+    ctx.loaded = !!mem;
+    ctx.full = ctx.roleCodes.indexOf("owner") !== -1
+      || FULL_ACCESS_ROLES.indexOf(String(ctx.role).toLowerCase().trim()) !== -1;
+  } catch (_) {
+    // تعذّر بناء السياق: نعلّم التدهور ولا نحجب الواجهة (الخادم يظل هو الفيصل)
+    ctx.degraded = true;
+    ctx.loaded = false;
   }
-
-  const preferred = rows.find((r) => r && r.is_default) || rows[0] || null;
-  ctx.warehouse_id = (preferred && preferred.warehouse_id) || session.warehouse_id || "";
-  ctx.tenant_id = (preferred && preferred.tenant_id) || session.tenant_id || "";
-
-  let roleName = (preferred && embedded) ? pickRoleName(preferred) : "";
-  if (!roleName && embedded) {
-    for (let i = 0; i < rows.length && !roleName; i++) roleName = pickRoleName(rows[i]);
-  }
-  if (!roleName) roleName = session.role || "";
-
-  // 3) سياق الخادم: أدوار متعددة + ملكية المخزن (إن توفرت الدالة)
-  try {
-    const mc = await client.rpc("rbac_my_context");
-    if (mc && !mc.error && mc.data && mc.data.authenticated) {
-      const perms = mc.data.permissions || {};
-      Object.keys(perms).forEach((k) => { ctx.permissions[k] = true; });
-      if (mc.data.is_owner) ctx.owner = true;
-      if (mc.data.warehouse_id) ctx.warehouse_id = mc.data.warehouse_id;
-      if (mc.data.role) roleName = mc.data.role;
-      const roles = Array.isArray(mc.data.roles) ? mc.data.roles : [];
-      if (roles.length) ctx.roleNames = roles.map((r) => r.name);
-    }
-  } catch (_) { /* القراءة المباشرة أعلاه كافية */ }
-
-  ctx.role = roleName;
-  ctx.full = FULL_ACCESS_ROLES.indexOf(String(roleName).toLowerCase().trim()) !== -1 || ctx.owner === true;
-  ctx.loaded = rows.length > 0 || (!!ctx.role && Object.keys(ctx.permissions || {}).length > 0);
 
   __permCtx = ctx;
   return ctx;
@@ -1069,9 +1058,9 @@ function renderRouteView(routePath, session) {
           <a href="/financial" data-link class="nav-link" data-perm="reports.read">💰 المالية</a>
           <a href="/sales/quotes" data-link class="nav-link" data-perm="sales.read">🏷️ عروض الأسعار</a>
           <a href="/reports" data-link class="nav-link" data-perm="reports.read">📊 التقارير</a>
-          <a href="/team" data-link class="nav-link" data-perm="users.read">👥 الموظفون والصلاحيات</a>
-          <a href="/team/roles" data-link class="nav-link" data-perm="roles.view">🎭 الأدوار والصلاحيات</a>
-          ''<a href="/team/audit" data-link class="nav-link" data-perm="audit.view">🧾 سجل المراجعة</a>
+          <a href="/team" data-link class="nav-link" data-perm="users.user.read">👥 الموظفون والصلاحيات</a>
+          <a href="/team/roles" data-link class="nav-link" data-perm="users.role.manage">🎭 الأدوار والصلاحيات</a>
+          ''<a href="/team/audit" data-link class="nav-link" data-perm="audit.read">🧾 سجل المراجعة</a>
           <a href="/ai" data-link class="nav-link" data-perm="ai.read" style="background:#7c3aed;color:white;font-weight:bold;">🤖 AI المخزون ★</a>
         </nav>
         <nav class="app-subnav" aria-label="أقسام المبيعات">
@@ -3813,7 +3802,7 @@ function renderStep2Form(appEl, info) {
           setErr("حسابك غير مرتبط بمخزن — تواصل مع Director system.");
         } else if (reason === "no_second_factor_yet") {
           // New account without second factor registered: allow access
-          // Determine role from user_warehouses and proceed to dashboard
+          // Determine role from user_roles and proceed to dashboard
           if (!writeStep2Mark(uid)) {
             setErr("تعذر حفظ علامة التحقق في هذا المتصفح — اسمح بالتخزين ثم أعد المحاولة.");
             return;
@@ -3917,8 +3906,8 @@ const MODULE_PERMS = {
   "/delivery": "sales.read",
   "/financial": "reports.read",
   "/reports": "reports.read",
-  "/team": "users.read",
-  "/team/new": "users.update"
+  "/team": "users.user.read",
+  "/team/new": "users.user.invite"
 };
 
 function moduleCardsHtml() {
@@ -4029,7 +4018,7 @@ async function loadTeamSection(body, client) {
     return;
   }
 
-  const canEdit = can("users.update") || can("settings.manage") || can("employees.manage");
+  const canEdit = can("users.permission.grant") || can("users.role.manage") || can("users.user.suspend") || !!(__permCtx && __permCtx.full);
 
   let members = [];
   let roles = [];
@@ -4300,7 +4289,7 @@ async function loadStaffNewSection(body, client) {
     return;
   }
 
-  const canCreate = can("users.update") || can("settings.manage") || can("employees.manage");
+  const canCreate = can("users.user.invite") || can("users.permission.grant") || !!(__permCtx && __permCtx.full);
   if (!canCreate) {
     body.innerHTML = sectionErrorHtml("لا تملك صلاحية إضافة موظفين لهذا المخزن.");
     return;

@@ -149,7 +149,7 @@ async function loadRolesSection(body, client) {
     return;
   }
 
-  const canEdit = can("roles.update") || can("roles.create") || can("users.manage") || !!(__permCtx && __permCtx.full);
+  const canEdit = can("users.role.manage") || can("users.permission.grant") || !!(__permCtx && __permCtx.full);
 
   if (!rbacState.catalog.length) {
     try {
