@@ -573,12 +573,12 @@ function clearSession() { try { localStorage.removeItem("session"); } catch (_) 
 // ما لا يملك المستخدم صلاحيته في الواجهة فقط.
 const ROUTE_PERMISSIONS = [
   { prefix: "/inventory", perm: "inventory.read" },
-  { prefix: "/receiving", perm: "purchases.read" },
+  { prefix: "/receiving", perm: "purchasing.read" },
   { prefix: "/sales", perm: "sales.read" },
-  { prefix: "/purchases", perm: "purchases.read" },
+  { prefix: "/purchases", perm: "purchasing.read" },
   { prefix: "/financial", perm: "reports.read" },
   { prefix: "/reports", perm: "reports.read" },
-  { prefix: "/hr", perm: "employees.view" },
+  { prefix: "/hr", perm: "hr.employee.read" },
   { prefix: "/pricing", perm: "sales.read" },
   { prefix: "/delivery", perm: "sales.read" },
   { prefix: "/customer-service", perm: "customers.read" },
@@ -901,11 +901,11 @@ function employeeEditableModules() {
   return [
     { href: "/inventory", icon: "📦", title: "المخزون", perm: "inventory.read", desc: "الأصناف والحركات والأرصدة" },
     { href: "/sales", icon: "🛍️", title: "المبيعات", perm: "sales.read", desc: "الفواتير والمرتجعات والمدفوعات" },
-    { href: "/receiving", icon: "📥", title: "الاستلام", perm: "purchases.read", desc: "استلام أوامر الشراء" },
+    { href: "/receiving", icon: "📥", title: "الاستلام", perm: "purchasing.read", desc: "استلام أوامر الشراء" },
     { href: "/delivery", icon: "🚚", title: "التوصيل", perm: "sales.read", desc: "الطلبات والمسارات والسائقين" },
     { href: "/customer-service", icon: "🎧", title: "خدمة العملاء", perm: "customers.read", desc: "التذاكر والشكاوى" },
     { href: "/reports", icon: "📊", title: "التقارير", perm: "reports.read", desc: "تقارير المبيعات والمخزون" },
-    { href: "/hr", icon: "👥", title: "الموارد البشرية", perm: "employees.view", desc: "الحضور والإجازات" }
+    { href: "/hr", icon: "👥", title: "الموارد البشرية", perm: "hr.employee.read", desc: "الحضور والإجازات" }
   ];
 }
 
@@ -1048,10 +1048,10 @@ function renderRouteView(routePath, session) {
         <nav class="app-nav" aria-label="التنقل الرئيسي">
           <a href="/" data-link class="nav-link">الرئيسية</a>
           <a href="/inventory" data-link class="nav-link" data-perm="inventory.read">📦 المخزون</a>
-          <a href="/receiving" data-link class="nav-link" data-perm="purchases.read">📥 الاستلام</a>
+          <a href="/receiving" data-link class="nav-link" data-perm="purchasing.read">📥 الاستلام</a>
           <a href="/sales" data-link class="nav-link accent" data-perm="sales.read">🛍️ المبيعات</a>
-          <a href="/purchases" data-link class="nav-link" data-perm="purchases.read">🛒 المشتريات</a>
-          <a href="/hr" data-link class="nav-link" data-perm="employees.view" style="background:#667eea;color:white;font-weight:bold;">👥 الموارد البشرية HRM ★</a>
+          <a href="/purchases" data-link class="nav-link" data-perm="purchasing.read">🛒 المشتريات</a>
+          <a href="/hr" data-link class="nav-link" data-perm="hr.employee.read" style="background:#667eea;color:white;font-weight:bold;">👥 الموارد البشرية HRM ★</a>
           <a href="/delivery" data-link class="nav-link" data-perm="sales.read" style="background:#dc2626;color:white;font-weight:bold;">🚚 إدارة التوصيل والتوزيع ★</a>
           <a href="/customer-service" data-link class="nav-link" data-perm="customers.read" style="background:#2563eb;color:white;font-weight:bold;">🎧 خدمة العملاء CRM ★</a>
           <a href="/automation" data-link class="nav-link" data-perm="settings.read" style="background:#16a34a;color:white;font-weight:bold;">⚡ نظام الأتمتة ★</a>
@@ -1081,7 +1081,7 @@ function renderRouteView(routePath, session) {
               <a class="btn" data-link href="/delivery" data-perm="sales.read" style="background:#0f766e;color:white;font-size:1.1rem;padding:0.75rem 1.5rem;">🚚 إدارة التوصيل والتوزيع</a>
             </div>
           </div>
-          <div class="modules-grid grid">${moduleCardsHtml()}<a class="card link-card sales-featured" data-link href="/hr" data-perm="employees.view" style="border:2px solid #667eea;background:linear-gradient(135deg,#f0f4ff,#ffffff);"><h3 style="color:#667eea;">👥 الموارد البشرية HRM</h3><p>الموظفين، الحضور، الإجازات، الرواتب، التوظيف، التقييم، العهد</p><span class="card-cta" style="color:#667eea;font-weight:bold;">فتح قسم الموارد البشرية ←</span></a><a class="card link-card sales-featured" data-link href="/delivery" data-perm="sales.read"><h3>🚚 إدارة التوصيل والتوزيع</h3><p>طلبات التوصيل، المسارات، السائقين، المركبات، إثبات التسليم والتقارير</p><span class="card-cta">فتح قسم التوصيل ←</span></a><a class="card link-card" data-link href="/customer-service" data-perm="customers.read" style="border:2px solid #2563eb;background:linear-gradient(135deg,#eff6ff,#ffffff);"><h3 style="color:#2563eb;">🎧 خدمة العملاء CRM</h3><p>التذاكر، الشكاوى، المرتجعات، متابعة الطلبات، مركز التواصل الموحد</p><span class="card-cta" style="color:#2563eb;font-weight:bold;">فتح قسم خدمة العملاء ←</span></a><a class="card link-card sales-featured" data-link href="/automation" data-perm="settings.read" style="border:2px solid #16a34a;background:linear-gradient(135deg,#f0fdf4,#ffffff);"><h3 style="color:#16a34a;">⚡ نظام الأتمتة</h3><p>محرك الأتمتة، إعادة الطلب التلقائي، تحديث الحالات، التنبيهات المجدولة</p><span class="card-cta" style="color:#16a34a;font-weight:bold;">فتح قسم الأتمتة ←</span></a><a class="card link-card sales-featured" data-link href="/pricing" data-perm="sales.read" style="border:2px solid #7c3aed;background:linear-gradient(135deg,#f5f3ff,#ffffff);"><h3 style="color:#7c3aed;">💸 الأسعار والعروض</h3><p>قوائم الأسعار، العروض والخصومات، شرائح العملاء، موافقات الخصومات</p><span class="card-cta" style="color:#7c3aed;font-weight:bold;">فتح قسم الأسعار ←</span></a></div>
+          <div class="modules-grid grid">${moduleCardsHtml()}<a class="card link-card sales-featured" data-link href="/hr" data-perm="hr.employee.read" style="border:2px solid #667eea;background:linear-gradient(135deg,#f0f4ff,#ffffff);"><h3 style="color:#667eea;">👥 الموارد البشرية HRM</h3><p>الموظفين، الحضور، الإجازات، الرواتب، التوظيف، التقييم، العهد</p><span class="card-cta" style="color:#667eea;font-weight:bold;">فتح قسم الموارد البشرية ←</span></a><a class="card link-card sales-featured" data-link href="/delivery" data-perm="sales.read"><h3>🚚 إدارة التوصيل والتوزيع</h3><p>طلبات التوصيل، المسارات، السائقين، المركبات، إثبات التسليم والتقارير</p><span class="card-cta">فتح قسم التوصيل ←</span></a><a class="card link-card" data-link href="/customer-service" data-perm="customers.read" style="border:2px solid #2563eb;background:linear-gradient(135deg,#eff6ff,#ffffff);"><h3 style="color:#2563eb;">🎧 خدمة العملاء CRM</h3><p>التذاكر، الشكاوى، المرتجعات، متابعة الطلبات، مركز التواصل الموحد</p><span class="card-cta" style="color:#2563eb;font-weight:bold;">فتح قسم خدمة العملاء ←</span></a><a class="card link-card sales-featured" data-link href="/automation" data-perm="settings.read" style="border:2px solid #16a34a;background:linear-gradient(135deg,#f0fdf4,#ffffff);"><h3 style="color:#16a34a;">⚡ نظام الأتمتة</h3><p>محرك الأتمتة، إعادة الطلب التلقائي، تحديث الحالات، التنبيهات المجدولة</p><span class="card-cta" style="color:#16a34a;font-weight:bold;">فتح قسم الأتمتة ←</span></a><a class="card link-card sales-featured" data-link href="/pricing" data-perm="sales.read" style="border:2px solid #7c3aed;background:linear-gradient(135deg,#f5f3ff,#ffffff);"><h3 style="color:#7c3aed;">💸 الأسعار والعروض</h3><p>قوائم الأسعار، العروض والخصومات، شرائح العملاء، موافقات الخصومات</p><span class="card-cta" style="color:#7c3aed;font-weight:bold;">فتح قسم الأسعار ←</span></a></div>
         </main>
       </div>`;
     applyPermissionGating(appEl);
@@ -3899,10 +3899,10 @@ const SALES_SECTIONS = [
 // بطاقات الأقسام تُرسم ضمن صفحة الرئيسية نفسها (innerHTML واحد) حتى تظهر فوراً.
 const MODULE_PERMS = {
   "/inventory": "inventory.read",
-  "/receiving": "purchases.read",
+  "/receiving": "purchasing.read",
   "/sales": "sales.read",
-  "/purchases": "purchases.read",
-  "/hr": "employees.view",
+  "/purchases": "purchasing.read",
+  "/hr": "hr.employee.read",
   "/delivery": "sales.read",
   "/financial": "reports.read",
   "/reports": "reports.read",

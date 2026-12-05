@@ -151,22 +151,57 @@ async function loadRolesSection(body, client) {
 
   const canEdit = can("users.role.manage") || can("users.permission.grant") || !!(__permCtx && __permCtx.full);
 
-  if (!rbacState.catalog.length) {
-    try {
-      const res = await client.rpc("rbac_catalog");
-      if (res && res.error) throw res.error;
-      rbacState.catalog = Array.isArray(res && res.data) ? res.data : [];
-    } catch (_) { rbacState.catalog = []; }
-  }
-
+  // القراءة من الجداول الفعلية: roles(code,name,is_system) وrole_permissions
+  // وpermissions(code,module,description) وuser_roles — لا rbac_catalog ولا
+  // rbac_roles_list في هذا المخطط.
+  let rolesRes;
+  let linksRes;
+  let catalogRes;
+  let membersRes;
   try {
-    const res = await client.rpc("rbac_roles_list");
-    if (res && res.error) throw res.error;
-    rbacState.roles = Array.isArray(res && res.data) ? res.data : [];
+    const results = await Promise.all([
+      client.from("roles").select("id,code,name,is_system").order("name"),
+      client.from("role_permissions").select("role_id,permission"),
+      client.from("permissions").select("code,module,description").order("module"),
+      client.from("user_roles").select("role_id"),
+    ]);
+    [rolesRes, linksRes, catalogRes, membersRes] = results;
+    for (let i = 0; i < results.length; i++) {
+      if (results[i] && results[i].error) throw results[i].error;
+    }
   } catch (e) {
     body.innerHTML = sectionErrorHtml("تعذر تحميل الأدوار: " + ((e && e.message) || e));
     return;
   }
+
+  const permsByRole = {};
+  ((linksRes && linksRes.data) || []).forEach((l) => {
+    if (!l || !l.role_id || !l.permission) return;
+    if (!permsByRole[l.role_id]) permsByRole[l.role_id] = [];
+    permsByRole[l.role_id].push(l.permission);
+  });
+  const membersByRole = {};
+  ((membersRes && membersRes.data) || []).forEach((m) => {
+    if (!m || !m.role_id) return;
+    membersByRole[m.role_id] = (membersByRole[m.role_id] || 0) + 1;
+  });
+
+  rbacState.roles = ((rolesRes && rolesRes.data) || []).map((r) => ({
+    id: r.id,
+    code: r.code,
+    name: r.name || r.code,
+    name_ar: r.name || r.code,
+    description: "",
+    is_system: !!r.is_system,
+    permissions: permsByRole[r.id] || [],
+    members: membersByRole[r.id] || 0,
+  }));
+  // كتالوج الصلاحيات: كل صف صلاحية = خيار واحد، والمجموعة هي module
+  rbacState.catalog = ((catalogRes && catalogRes.data) || []).map((p) => ({
+    module: p.module || "عام",
+    module_ar: p.module || "عام",
+    actions: [{ name: p.code, label: p.description || p.code, action: p.description || p.code }],
+  }));
 
   const groups = rbacGroupCatalog(rbacState.catalog);
   const editing = rbacState.editingId ? rbacRoleById(rbacState.editingId) : null;
@@ -174,14 +209,16 @@ async function loadRolesSection(body, client) {
   const rows = rbacState.roles.filter((r) => {
     if (!rbacState.search) return true;
     const q = rbacState.search.toLowerCase();
-    return String(r.name).toLowerCase().indexOf(q) !== -1 || String(r.name_ar || "").indexOf(rbacState.search) !== -1;
+    return String(r.name).toLowerCase().indexOf(q) !== -1
+      || String(r.code || "").toLowerCase().indexOf(q) !== -1
+      || String(r.name_ar || "").indexOf(rbacState.search) !== -1;
   }).map((r) => {
     const permsCount = (r.permissions || []).length;
     const isEditing = rbacState.editingId === r.id;
     return `
       <tr class="${isEditing ? "rbac-row-editing" : ""}">
-        <td>${rbacEsc(r.name_ar || r.name)}${r.is_system ? ' <span class="rbac-badge">نظامي</span>' : ""}</td>
-        <td dir="ltr" style="font-family:monospace;font-size:0.8rem;">${rbacEsc(r.name)}</td>
+        <td>${rbacEsc(r.name)}${r.is_system ? ' <span class="rbac-badge">نظامي</span>' : ""}</td>
+        <td dir="ltr" style="font-family:monospace;font-size:0.8rem;">${rbacEsc(r.code)}</td>
         <td>${permsCount}</td>
         <td>${r.members || 0}</td>
         <td style="white-space:nowrap;">
@@ -253,30 +290,26 @@ function rbacEditorHtml(groups, editing, canEdit) {
   const all = rbacAllPermissions(groups);
   const selectedArr = rbacSelectedArray();
   const diff = rbacDiffPermissions(Object.keys(rbacState.baseline || {}), selectedArr);
-  const name = editing ? editing.name : "";
-  const nameAr = editing ? (editing.name_ar || "") : "";
-  const desc = editing ? (editing.description || "") : "";
+  const code = editing ? (editing.code || "") : "";
+  const name = editing ? (editing.name || "") : "";
+
   const systemLocked = !!(editing && editing.is_system);
   const labelOf = {};
   groups.forEach((g) => (g.actions || []).forEach((a) => { labelOf[a.name] = (g.module_ar || g.module) + " — " + (a.label || a.action); }));
 
   return `
     <form class="card" id="rbac-form">
-      <h3 style="margin-top:0;">${isNew ? "➕ دور جديد" : "✏️ تعديل الدور: " + rbacEsc(editing.name_ar || editing.name)}</h3>
+      <h3 style="margin-top:0;">${isNew ? "➕ دور جديد" : "✏️ تعديل الدور: " + rbacEsc(editing.name || editing.code)}</h3>
       ${systemLocked ? `<p class="rbac-warn">هذا دور نظامي: يمكن تعديل صلاحياته بواسطة مالك المخزن فقط، ولا يمكن تغيير اسمه أو حذفه.</p>` : ""}
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.75rem;">
         <div>
-          <label>الاسم (إنجليزي) *</label>
-          <input class="input" id="rbac-name" type="text" dir="ltr" value="${rbacEsc(name)}" placeholder="Sales Rep"
+          <label>رمز الدور (إنجليزي) *</label>
+          <input class="input" id="rbac-name" type="text" dir="ltr" value="${rbacEsc(code)}" placeholder="sales_rep"
                  ${systemLocked ? "readonly" : ""}${canEdit ? "" : " disabled"} />
         </div>
         <div>
           <label>الاسم المعروض (عربي)</label>
-          <input class="input" id="rbac-name-ar" type="text" value="${rbacEsc(nameAr)}" placeholder="مندوب مبيعات"${canEdit ? "" : " disabled"} />
-        </div>
-        <div>
-          <label>الوصف</label>
-          <input class="input" id="rbac-desc" type="text" value="${rbacEsc(desc)}" placeholder="وصف مختصر"${canEdit ? "" : " disabled"} />
+          <input class="input" id="rbac-name-ar" type="text" value="${rbacEsc(name)}" placeholder="مندوب مبيعات"${canEdit ? "" : " disabled"} />
         </div>
       </div>
 
@@ -369,19 +402,13 @@ function rbacBindEditor(body, client, groups, editing) {
 
     const nameEl = document.getElementById("rbac-name");
     const nameArEl = document.getElementById("rbac-name-ar");
-    const descEl = document.getElementById("rbac-desc");
-    const name = (nameEl ? nameEl.value : "").trim();
-    const nameAr = (nameArEl ? nameArEl.value : "").trim();
-    const desc = (descEl ? descEl.value : "").trim();
+    const code = (nameEl ? nameEl.value : "").trim().toLowerCase();
+    const name = (nameArEl ? nameArEl.value : "").trim();
 
-    if (!name) return setErr("اسم الدور مطلوب");
-    if (!/^[A-Za-z][A-Za-z0-9 ._-]{1,40}$/.test(name)) {
-      return setErr("اسم الدور: يبدأ بحرف إنجليزي ويحتوي حروفًا/أرقامًا/ . _ - فقط (2-41 حرفًا)");
+    if (!code) return setErr("رمز الدور مطلوب");
+    if (!/^[a-z][a-z0-9._-]{1,40}$/.test(code)) {
+      return setErr("رمز الدور: يبدأ بحرف إنجليزي ويحتوي حروفًا صغيرة/أرقامًا/ . _ - فقط (2-41 حرفًا)");
     }
-
-    const ctx = await assertWarehouseScope(client);
-    const warehouseId = (ctx && ctx.warehouse_id) || "";
-    if (!warehouseId) return setErr("لا يوجد مخزن مرتبط بالحساب");
 
     const saveBtn = document.getElementById("rbac-save");
     if (saveBtn) saveBtn.disabled = true;
@@ -394,20 +421,18 @@ function rbacBindEditor(body, client, groups, editing) {
       .filter((p) => p && !displayed[p]);
     const payloadPerms = Array.from(new Set(rbacSelectedArray().concat(hiddenKept))).sort();
 
-    const res = await client.rpc("rbac_role_upsert", {
+    const res = await client.rpc("team_role_upsert", {
       p_role_id: editing ? editing.id : null,
-      p_name: name,
-      p_name_ar: nameAr || name,
-      p_description: desc,
+      p_code: code,
+      p_name: name || code,
       p_permissions: payloadPerms,
-      p_warehouse: warehouseId,
     });
 
     if (saveBtn) saveBtn.disabled = false;
 
     if (res && res.error) { setErr(res.error.message || "تعذر حفظ الدور"); return; }
 
-    rbacState.flash = "تم حفظ الدور «" + (nameAr || name) + "» بصلاحياته.";
+    rbacState.flash = "تم حفظ الدور «" + (name || code) + "» بصلاحياته.";
     rbacState.error = "";
     rbacState.editingId = null;
     rbacState.selected = {};
@@ -462,16 +487,15 @@ function rbacStartEdit(roleId, body, client) {
 function rbacCopyRole(roleId, body, client) {
   const role = rbacRoleById(roleId);
   if (!role) return;
-  const base = role.name + " Copy";
-  const name = prompt("اسم الدور الجديد (إنجليزي):", base);
-  if (!name) return;
-  const nameAr = prompt("الاسم المعروض (عربي):", (role.name_ar || role.name) + " (نسخة)") || name;
+  const base = (role.code || role.name) + "_copy";
+  const code = prompt("رمز الدور الجديد (إنجليزي):", base);
+  if (!code) return;
+  const name = prompt("الاسم المعروض (عربي):", (role.name || role.code) + " (نسخة)") || code;
   (async () => {
-    const ctx = await assertWarehouseScope(client);
-    const res = await client.rpc("rbac_role_duplicate", {
-      p_role_id: roleId, p_name: name, p_name_ar: nameAr, p_warehouse: (ctx && ctx.warehouse_id) || "",
+    const res = await client.rpc("team_role_duplicate", {
+      p_role_id: roleId, p_code: code, p_name: name,
     });
-    rbacState.flash = (res && res.error) ? "" : "تم نسخ الدور إلى «" + nameAr + "».";
+    rbacState.flash = (res && res.error) ? "" : "تم نسخ الدور إلى «" + name + "».";
     rbacState.error = (res && res.error) ? ("تعذر النسخ: " + res.error.message) : "";
     loadRolesSection(body, client);
   })();
@@ -482,10 +506,7 @@ function rbacDeleteRole(roleId, body, client) {
   if (!role) return;
   if (!confirm("حذف الدور «" + (role.name_ar || role.name) + "»؟ لا يمكن حذف دور مرتبط بموظفين.")) return;
   (async () => {
-    const ctx = await assertWarehouseScope(client);
-    const res = await client.rpc("rbac_role_delete", {
-      p_role_id: roleId, p_warehouse: (ctx && ctx.warehouse_id) || "",
-    });
+    const res = await client.rpc("team_role_delete", { p_role_id: roleId });
     rbacState.flash = (res && res.error) ? "" : "تم حذف الدور «" + (role.name_ar || role.name) + "».";
     rbacState.error = (res && res.error) ? ("تعذر الحذف: " + res.error.message) : "";
     if (rbacState.editingId === roleId) rbacState.editingId = null;
