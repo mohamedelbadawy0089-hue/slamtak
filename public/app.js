@@ -4000,7 +4000,7 @@ async function loadTeamMembers(client, warehouseId) {
 
 function rbacUnavailable(kind) {
   const msg = kind === "toggle"
-    ? "تعليق أو تفعيل العضو غير متاح: يحتاج الدالة team_upsert_member وهي غير موجودة في قاعدة البيانات الحالية."
+    ? "تعليق أو تفعيل العضو غير متاح بعد: لا توجد دالة مخصصة له في قاعدة البيانات الحالية."
     : "عرض الصلاحيات الفعلية غير متاح: يحتاج الدالة rbac_my_context وهي غير موجودة في قاعدة البيانات الحالية.";
   const panel = document.getElementById("team-effective-panel");
   if (panel) {
@@ -4217,7 +4217,8 @@ async function loadTeamSection(body, client) {
       const uid = btn.getAttribute("data-team-remove");
       if (!confirm("إزالة هذا الموظف من المخزن؟ سيتم سحب وصوله لبيانات هذا المخزن.")) return;
       btn.disabled = true;
-      const res = await client.rpc("team_remove_member", { p_warehouse: warehouseId, p_user_id: uid });
+      // الإزالة تمر بدالة محروسة تسحب الدور والصلاحيات ثم العضوية
+      const res = await client.rpc("team_remove_member", { p_user_id: uid });
       teamState.flash = (res && res.error) ? ("تعذر الإزالة: " + res.error.message) : "تم إزالة الموظف من المخزن.";
       if (teamState.editingId === uid) teamState.editingId = null;
       loadTeamSection(body, client);
