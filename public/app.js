@@ -4238,80 +4238,37 @@ async function saveTeamMember(client, warehouseId, editing, body) {
     });
   }
 
+  // الكتابة تمر بدالتين محروستين على الخادم: سُحبت صلاحيات الكتابة المباشرة
+  // على tenant_memberships/user_roles/user_permission_overrides من دور التطبيق،
+  // فمنح الصلاحيات لا يُقبل إلا من عضو يملك صلاحية صريحة ومن داخل الحساب.
   if (!editing) {
     if (!email) {
       teamState.flash = "أدخل البريد الإلكتروني للحساب أولاً.";
       loadTeamSection(body, client);
       return;
     }
-    // إنشاء حساب مستخدم جديد غير ممكن من المتصفح: جدول users بلا سياسة INSERT.
-    // نبحث عن حساب مرئي (زميل أو الحساب نفسه) ونضيف عضويته للمخزن فقط.
-    const found = await client.from("users").select("id,full_name").eq("email", email).limit(1);
-    const existing = (found && !found.error && Array.isArray(found.data)) ? found.data[0] : null;
-    if (!existing) {
-      teamState.flash = "لا يوجد حساب مرئي بهذا البريد. إنشاء حساب جديد يحتاج دالة employee_create على الخادم، وهي غير موجودة في هذه القاعدة.";
-      loadTeamSection(body, client);
-      return;
-    }
-    const dup = await client.from("tenant_memberships").select("user_id,warehouse_id").eq("user_id", existing.id).limit(1);
-    if (dup && !dup.error && Array.isArray(dup.data) && dup.data.length) {
-      teamState.flash = "هذا الحساب عضو بالفعل. العضوية واحدة لكل حساب (tenant_memberships) ومخزنها هو مخزن الحساب الوحيد.";
-      loadTeamSection(body, client);
-      return;
-    }
-    const add = await client.from("tenant_memberships").insert([{ user_id: existing.id, warehouse_id: warehouseId, status: "active", joined_at: new Date().toISOString() }]);
-    if (add && add.error) {
-      teamState.flash = "تعذر إضافة العضوية: " + add.error.message;
-      loadTeamSection(body, client);
-      return;
-    }
-    const addErrors = await applyMemberAccess(client, existing.id, roleCode, permissions);
-    teamState.flash = addErrors.length
-      ? ("أضيفت العضوية، لكن: " + addErrors.join(" — "))
+    const res = await client.rpc("team_add_member", {
+      p_email: email,
+      p_role_code: roleCode || null,
+      p_permissions: permissions,
+    });
+    teamState.flash = (res && res.error)
+      ? ("تعذر إضافة العضو: " + res.error.message)
       : "تمت إضافة العضو وتعيين دوره وصلاحياته.";
     loadTeamSection(body, client);
     return;
   }
 
-  const errors = await applyMemberAccess(client, editing.user_id, roleCode, permissions);
-  teamState.flash = errors.length
-    ? ("تعذر حفظ بعض التغييرات: " + errors.join(" — "))
+  const res = await client.rpc("team_upsert_member", {
+    p_user_id: editing.user_id,
+    p_role_code: roleCode || null,
+    p_permissions: permissions,
+  });
+  teamState.flash = (res && res.error)
+    ? ("تعذر الحفظ: " + res.error.message)
     : "تم حفظ دور الموظف وصلاحياته.";
-  if (!errors.length) teamState.editingId = null;
+  if (!res || !res.error) teamState.editingId = null;
   loadTeamSection(body, client);
-}
-
-// يكتب دور العضو وصلاحياته الإضافية في جداولها الفعلية.
-// دور واحد لكل عضو هنا: نستبدل صفوف user_roles، ونستبدل صفوف allow فقط
-// في user_permission_overrides ونترك صفوف deny كما هي.
-async function applyMemberAccess(client, userId, roleCode, permissions) {
-  const errors = [];
-  if (!userId) return ["معرّف المستخدم مفقود"];
-
-  const delRoles = await client.from("user_roles").delete().eq("user_id", userId);
-  if (delRoles && delRoles.error) errors.push("الدور: " + delRoles.error.message);
-
-  if (roleCode) {
-    const roleRes = await client.from("roles").select("id").eq("code", roleCode).limit(1);
-    const roleId = (roleRes && !roleRes.error && Array.isArray(roleRes.data) && roleRes.data[0]) ? roleRes.data[0].id : "";
-    if (!roleId) {
-      errors.push("الدور غير موجود: " + roleCode);
-    } else {
-      const insRole = await client.from("user_roles").insert([{ user_id: userId, role_id: roleId }]);
-      if (insRole && insRole.error) errors.push("الدور: " + insRole.error.message);
-    }
-  }
-
-  const delPerms = await client.from("user_permission_overrides").delete().eq("user_id", userId).eq("effect", "allow");
-  if (delPerms && delPerms.error) errors.push("الصلاحيات: " + delPerms.error.message);
-
-  const codes = Object.keys(permissions || {});
-  if (codes.length) {
-    const rows = codes.map((code) => ({ user_id: userId, permission: code, effect: "allow" }));
-    const insPerms = await client.from("user_permission_overrides").insert(rows);
-    if (insPerms && insPerms.error) errors.push("الصلاحيات: " + insPerms.error.message);
-  }
-  return errors;
 }
 
 // --- صفحة إضافة موظف باسم مستخدم وكلمة مرور (المدير فقط) ---
