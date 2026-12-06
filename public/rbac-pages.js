@@ -521,6 +521,7 @@ function rbacDeleteRole(roleId, body, client) {
 const auditState = { rows: [], actions: [], action: "", limit: 200, error: "", loaded: false };
 
 const AUDIT_ACTION_LABELS = {
+  "team.member.add": "إضافة عضو",
   "team.member.upsert": "تعديل عضو",
   "team.member.remove": "إزالة عضو",
   "team.member.status": "تعليق/تفعيل عضو",
