@@ -515,51 +515,77 @@ function rbacDeleteRole(roleId, body, client) {
 }
 
 // ------------------------------ سجل المراجعة ----------------------------------------
-const auditState = { rows: [], action: "", flash: "", error: "", loaded: false };
+// الجدول الفعلي: audit_logs(actor_user_id, action, entity_type, entity_id,
+// before_state, after_state, created_at) — بلا warehouse_id وبلا new_values/actor_name.
+// القراءة بدالتين محروستين بـaudit.read، فالحجب يقع على الخادم لا في المتصفح.
+const auditState = { rows: [], actions: [], action: "", limit: 200, error: "", loaded: false };
+
+const AUDIT_ACTION_LABELS = {
+  "team.member.upsert": "تعديل عضو",
+  "team.member.remove": "إزالة عضو",
+  "team.member.status": "تعليق/تفعيل عضو",
+  "team.role.upsert": "حفظ دور",
+  "team.role.duplicate": "نسخ دور",
+  "team.role.delete": "حذف دور",
+};
+
+function auditActionLabel(action) {
+  if (!action) return "—";
+  return AUDIT_ACTION_LABELS[action] || action;
+}
+
+// ملخّص عربي من after_state/before_state بدل new_values غير الموجود
+function auditDetailText(row) {
+  const after = (row && row.after_state) || {};
+  const before = (row && row.before_state) || {};
+  const parts = [];
+  if (Array.isArray(after.permissions)) parts.push("الصلاحيات: " + after.permissions.length);
+  if (after.role_code) parts.push("الدور: " + after.role_code);
+  if (after.code) parts.push("الرمز: " + after.code);
+  if (after.name) parts.push("الاسم: " + after.name);
+  if (after.status) parts.push("الحالة: " + after.status);
+  if (after.email) parts.push("البريد: " + after.email);
+  if (!parts.length) {
+    const src = Object.keys(after).length ? after : before;
+    const keys = Object.keys(src || {});
+    if (keys.length) parts.push(keys.slice(0, 6).join("، "));
+  }
+  if (!parts.length && row && row.entity_id) parts.push("المعرّف: " + String(row.entity_id).slice(0, 8));
+  return parts.join(" — ") || "—";
+}
 
 async function loadAuditSection(body, client) {
-  const ctx = await assertWarehouseScope(client);
-  const warehouseId = (ctx && ctx.warehouse_id) || "";
-  if (!warehouseId) {
-    body.innerHTML = sectionErrorHtml("حسابك غير مرتبط بمخزن، ولا يمكن عرض سجل المراجعة بدون مخزن.");
-    return;
-  }
-
+  let rowsRes;
+  let actionsRes;
   try {
-    const res = await client.rpc("rbac_audit_list", {
-      p_warehouse: warehouseId, p_action: auditState.action || null, p_limit: 200, p_offset: 0,
-    });
-    if (res && res.error) throw res.error;
-    auditState.rows = Array.isArray(res && res.data) ? res.data : [];
-    auditState.error = "";
-    auditState.loaded = true;
+    const results = await Promise.all([
+      client.rpc("team_audit_list", {
+        p_action: auditState.action || null, p_limit: auditState.limit, p_offset: 0,
+      }),
+      client.rpc("team_audit_actions", {}),
+    ]);
+    [rowsRes, actionsRes] = results;
+    if (rowsRes && rowsRes.error) throw rowsRes.error;
   } catch (e) {
     body.innerHTML = sectionErrorHtml("تعذر تحميل سجل المراجعة: " + ((e && e.message) || e));
     return;
   }
 
-  const actionLabels = {
-    rbac_role_create: "إنشاء دور", rbac_role_update: "تعديل دور", rbac_role_delete: "حذف دور",
-    rbac_member_set: "تعديل عضوية/صلاحيات", rbac_member_deactivate: "إيقاف حساب",
-    employee_create: "إنشاء موظف", team_member_upsert: "تعديل عضو", team_member_remove: "إزالة عضو",
-  };
+  auditState.rows = Array.isArray(rowsRes && rowsRes.data) ? rowsRes.data : [];
+  auditState.actions = (Array.isArray(actionsRes && actionsRes.data) ? actionsRes.data : [])
+    .map((r) => ({ action: (r && r.action) || "", n: Number((r && r.n) || 0) }))
+    .filter((r) => r.action);
+  auditState.error = (actionsRes && actionsRes.error) ? (actionsRes.error.message || "") : "";
+  auditState.loaded = true;
 
-  const rows = auditState.rows.map((r) => {
-    const nv = r.new_values || {};
-    let detail = "";
-    if (nv.permissions) detail = "الصلاحيات: " + (Array.isArray(nv.permissions) ? nv.permissions.length : "—");
-    else if (nv.username) detail = "اسم المستخدم: " + nv.username;
-    else if (nv.roles) detail = "الأدوار: " + (Array.isArray(nv.roles) ? nv.roles.length : "—");
-    else if (nv.name) detail = "الدور: " + nv.name;
-    return `
+  const rows = auditState.rows.map((r) => `
       <tr>
         <td style="white-space:nowrap;">${rbacEsc(String(r.created_at || "").slice(0, 19).replace("T", " "))}</td>
-        <td>${rbacEsc(actionLabels[r.action] || r.action)}</td>
+        <td>${rbacEsc(auditActionLabel(r.action))}</td>
         <td>${rbacEsc(r.actor_name || "—")}</td>
-        <td>${rbacEsc(r.entity_type || "—")}</td>
-        <td>${rbacEsc(detail)}</td>
-      </tr>`;
-  }).join("");
+        <td dir="ltr">${rbacEsc(r.entity_type || "—")}</td>
+        <td>${rbacEsc(auditDetailText(r))}</td>
+      </tr>`).join("");
 
   body.innerHTML = `
     <div class="card" style="margin-bottom:1rem;">
@@ -568,13 +594,18 @@ async function loadAuditSection(body, client) {
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
           <select class="input" id="audit-action">
             <option value="">كل العمليات</option>
-            ${Object.keys(actionLabels).map((k) => `<option value="${k}"${auditState.action === k ? " selected" : ""}>${rbacEsc(actionLabels[k])}</option>`).join("")}
+            ${auditState.actions.map((a) => `<option value="${rbacEsc(a.action)}"${auditState.action === a.action ? " selected" : ""}>${rbacEsc(auditActionLabel(a.action))} (${a.n})</option>`).join("")}
           </select>
+          <button class="btn secondary" type="button" id="audit-refresh">🔄 تحديث</button>
           <a class="btn secondary" data-link href="/team">👥 الموظفون</a>
           <a class="btn secondary" data-link href="/team/roles">🎭 الأدوار</a>
         </div>
       </div>
-      <p class="muted" style="font-size:0.85rem;margin:0.5rem 0 0;">السجل محمي من التعديل والحذف في قاعدة البيانات — يُقرأ فقط بصلاحية مراجعة داخل مخزنك.</p>
+      <p class="muted" style="font-size:0.85rem;margin:0.5rem 0 0;">
+        السجل محمي من التعديل والحذف في قاعدة البيانات، ويُقرأ بصلاحية audit.read داخل حسابك.
+        ${auditState.rows.length ? `يُعرض ${auditState.rows.length} سجل (بحد أقصى ${auditState.limit}).` : ""}
+      </p>
+      ${auditState.error ? `<p class="rbac-error-line">${rbacEsc(auditState.error)}</p>` : ""}
     </div>
     <div class="card" style="overflow-x:auto;">
       ${auditState.rows.length ? `
@@ -589,6 +620,9 @@ async function loadAuditSection(body, client) {
     auditState.action = sel.value;
     loadAuditSection(body, client);
   });
+
+  const refresh = document.getElementById("audit-refresh");
+  if (refresh) refresh.addEventListener("click", () => loadAuditSection(body, client));
 }
 
 // ------------------- إجراءات الفريق: عرض الصلاحيات الفعلية وإيقاف/تفعيل ---------------
