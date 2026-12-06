@@ -8,11 +8,17 @@
 -- معرّف أي حساب من الوسيط.
 --
 -- القرار: حارس داخل الدالة نفسها. يُقبل مساران فقط:
---   1) دور الهجرة/المالك: جلسة superuser أو BYPASSRLS، أو مالك جدول roles.
+--   1) دور الهجرة/المالك: جلسة superuser أو BYPASSRLS، أو مالك جدول roles،
+--      أو عضو في دور slamtak_owner (دور المخطط المخصص في 0001). المسار الأخير
+--      ضروري لأن من يطبّق الهجرات قد لا يكون superuser ولا يملك الكائنات،
+--      كحالة مزوّد مُدار يخلق المخطط بدور آخر ثم يمنح slamtak_owner لدور النشر.
 --      (0002 يناديها داخل DO عند التهيئة، وpsql يعمل بدور الهجرة.)
 --   2) مالك الحساب نفسه عبر جلسة التطبيق: app.user_id الحالي مالك في p_tenant
 --      حسب app.team_is_owner. ولا يُقبل مالك حساب آخر.
 -- ما عدا ذلك: 42501 قبل أي كتابة.
+--
+-- slamtak_app ليس عضوًا في slamtak_owner في أي هجرة (0001 يمنح العكس: slamtak_app
+-- لدور الاتصال)، فجلسة التطبيق لا تعبر من هذا الباب؛ ويُتحقّق من ذلك في الاختبار.
 --
 -- المشكلة الثانية: سياسة tenant_isolation على role_permissions وuser_roles
 -- وuser_permission_overrides كانت FOR ALL، أي تسمح للدور التطبيقي بالكتابة
@@ -41,7 +47,7 @@ DECLARE
   v_actor   uuid;
   v_is_migration boolean;
 BEGIN
-  -- دور الهجرة/المالك: superuser أو BYPASSRLS أو مالك جدول roles
+  -- دور الهجرة/المالك: superuser أو BYPASSRLS أو مالك جدول roles أو عضو slamtak_owner
   SELECT coalesce(bool_or(r.rolsuper OR r.rolbypassrls), false) INTO v_is_migration
     FROM pg_roles r WHERE r.rolname = v_session;
   IF NOT coalesce(v_is_migration, false) THEN
@@ -49,6 +55,12 @@ BEGIN
       SELECT 1 FROM pg_tables t
        WHERE t.schemaname = 'public' AND t.tablename = 'roles' AND t.tableowner = v_session
     ) INTO v_is_migration;
+  END IF;
+  -- أو عضو في دور مالك المخطط. وجود الدور يُفحص أولًا لأن pg_has_role يرفض
+  -- اسم دور غير موجود، ولا يُعتمد على تقصير AND في SQL.
+  IF NOT coalesce(v_is_migration, false)
+     AND EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = 'slamtak_owner') THEN
+    v_is_migration := pg_has_role(v_session, 'slamtak_owner', 'MEMBER');
   END IF;
 
   IF NOT coalesce(v_is_migration, false) THEN
