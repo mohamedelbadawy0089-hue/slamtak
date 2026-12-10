@@ -2220,14 +2220,14 @@ async function loadSectionData(routePath, title) {
                 <p class="muted" style="font-size:0.8rem;margin:0;">
                   طُلب ${esc(when(a.requested_at || a.created_at))}${a.decided_at ? ` — قُرِّر ${esc(when(a.decided_at))}` : ""}${a.decision_note ? ` — ملاحظة: ${esc(a.decision_note)}` : ""}
                 </p>
-                ${a.status === "pending" ? `
+                ${a.status === "pending" && can("sales.discount.override") ? `
                   <div style="margin-top:0.6rem;display:flex;gap:0.5rem;align-items:flex-start;flex-wrap:wrap;">
                     <input type="text" data-approval-note maxlength="300" placeholder="ملاحظة القرار (اختياري)" style="flex:1;min-width:200px;" />
                     <button class="btn" type="button" data-approval-action="approve">اعتماد</button>
                     <button class="btn" type="button" data-approval-action="reject" style="background:#dc2626;color:#fff;">رفض</button>
                   </div>
                   <p data-approval-msg class="muted" style="font-size:0.85rem;margin:0.4rem 0 0;"></p>
-                ` : ""}
+                ` : (a.status === "pending" ? `<p class="muted" style="font-size:0.85rem;margin:0.5rem 0 0;">لا تملك صلاحية قرار الخصم (sales.discount.override).</p>` : "")}
               </div>`).join("") : sectionEmptyHtml("لا توجد موافقات معلقة.")}`;
 
           body.querySelectorAll("[data-approval-action]").forEach((btn) => {
