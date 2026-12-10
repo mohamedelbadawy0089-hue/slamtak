@@ -2195,11 +2195,70 @@ async function loadSectionData(routePath, title) {
         return;
       }
       if (routePath === "/pricing/approvals") {
-        try {
+        // القرار لا يُكتب على الجدول مباشرة: UPDATE مسحوب من دور التطبيق في 0023،
+        // والمسار الوحيد دالة discount_approval_decide التي تشترط
+        // sales.discount.override وترفض اعتماد الطالب طلبه.
+        const renderApprovals = async () => {
           const res = await client.from("discount_approvals").select("*").order("created_at", { ascending: false });
+          if (res.error) throw new Error(res.error.message);
           const apps = res.data || [];
-          body.innerHTML = `<div class="card" style="margin-bottom:1rem;"><h3>✅ موافقات الخصومات</h3></div>${apps.length ? apps.map(a => `<div class="card" style="margin-bottom:0.75rem;border-right:4px solid ${a.status==='pending'?'#f59e0b':a.status==='approved'?'#16a34a':'#dc2626'};"><div style="display:flex;justify-content:space-between;"><strong>خصم: ${a.discount_amount}</strong><span class="muted">${a.status}</span></div></div>`).join('') : sectionEmptyHtml('لا توجد موافقات معلقة.')}`;
-        } catch (e) { body.innerHTML = sectionErrorHtml("تعذر التحميل: " + e.message); }
+          const statusLabel = { pending: "بانتظار القرار", approved: "معتمد", rejected: "مرفوض", expired: "منتهي" };
+          const statusColor = { pending: "#f59e0b", approved: "#16a34a", rejected: "#dc2626", expired: "#6b7280" };
+          const when = (v) => v ? new Date(v).toLocaleString("ar-EG") : "";
+          body.innerHTML = `
+            <div class="card" style="margin-bottom:1rem;">
+              <h3>✅ موافقات الخصومات</h3>
+              <p class="muted" style="font-size:0.85rem;margin:0;">الاعتماد والرفض يتطلبان صلاحية تجاوز حد الخصم، ولا يعتمد الطالب طلبه بنفسه.</p>
+            </div>
+            ${apps.length ? apps.map(a => `
+              <div class="card" data-approval-id="${esc(a.id)}" style="margin-bottom:0.75rem;border-right:4px solid ${statusColor[a.status] || "#6b7280"};">
+                <div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
+                  <strong>خصم: ${esc(a.discount_amount)}${a.discount_percent === null || a.discount_percent === undefined ? "" : ` (${esc(a.discount_percent)}%)`}</strong>
+                  <span class="muted">${esc(statusLabel[a.status] || a.status)}</span>
+                </div>
+                <p style="margin:0.35rem 0;">${esc(a.reason)}</p>
+                <p class="muted" style="font-size:0.8rem;margin:0;">
+                  طُلب ${esc(when(a.requested_at || a.created_at))}${a.decided_at ? ` — قُرِّر ${esc(when(a.decided_at))}` : ""}${a.decision_note ? ` — ملاحظة: ${esc(a.decision_note)}` : ""}
+                </p>
+                ${a.status === "pending" ? `
+                  <div style="margin-top:0.6rem;display:flex;gap:0.5rem;align-items:flex-start;flex-wrap:wrap;">
+                    <input type="text" data-approval-note maxlength="300" placeholder="ملاحظة القرار (اختياري)" style="flex:1;min-width:200px;" />
+                    <button class="btn" type="button" data-approval-action="approve">اعتماد</button>
+                    <button class="btn" type="button" data-approval-action="reject" style="background:#dc2626;color:#fff;">رفض</button>
+                  </div>
+                  <p data-approval-msg class="muted" style="font-size:0.85rem;margin:0.4rem 0 0;"></p>
+                ` : ""}
+              </div>`).join("") : sectionEmptyHtml("لا توجد موافقات معلقة.")}`;
+
+          body.querySelectorAll("[data-approval-action]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const card = btn.closest("[data-approval-id]");
+              if (!card) return;
+              const msg = card.querySelector("[data-approval-msg]");
+              const noteEl = card.querySelector("[data-approval-note]");
+              const approve = btn.getAttribute("data-approval-action") === "approve";
+              const buttons = card.querySelectorAll("[data-approval-action]");
+              buttons.forEach((b) => { b.disabled = true; });
+              if (msg) { msg.style.color = ""; msg.textContent = approve ? "جارٍ الاعتماد…" : "جارٍ الرفض…"; }
+              try {
+                const rpc = await client.rpc("discount_approval_decide", {
+                  p_approval_id: card.getAttribute("data-approval-id"),
+                  p_approve: approve,
+                  p_note: noteEl && noteEl.value.trim() ? noteEl.value.trim() : null,
+                });
+                if (rpc.error || !rpc.data || rpc.data.ok !== true) {
+                  throw new Error((rpc.error && rpc.error.message) || "تعذر تنفيذ القرار");
+                }
+                await renderApprovals();
+              } catch (e) {
+                if (msg) { msg.textContent = e.message || String(e); msg.style.color = "#dc2626"; }
+                buttons.forEach((b) => { b.disabled = false; });
+              }
+            });
+          });
+        };
+        try { await renderApprovals(); }
+        catch (e) { body.innerHTML = sectionErrorHtml("تعذر التحميل: " + e.message); }
         return;
       }
       body.innerHTML = `<div class="card"><h3 style="color:#7c3aed;">💸 ${titles[routePath] || routePath}</h3><p class="muted">نظام إدارة الأسعار والعروض والخصومات الاحترافي جاهز</p></div>`;
