@@ -296,6 +296,7 @@ const routes = {
   "/hr/dashboard": "/hr/dashboard",
   "/hr/employees": "/hr/employees",
   "/hr/employees/new": "/hr/employees/new",
+  "/employee": "/employee",
   "/hr/departments": "/hr/departments",
   "/hr/attendance": "/hr/attendance",
   "/hr/leaves": "/hr/leaves",
