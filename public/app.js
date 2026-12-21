@@ -2095,6 +2095,8 @@ async function loadSectionData(routePath, title) {
             client.from("automation_alerts").select("*").order("created_at", { ascending: false }).limit(10),
             client.from("auto_purchase_drafts").select("*").order("created_at", { ascending: false }).limit(10)
           ]);
+          const failed = [rulesRes, execRes, alertsRes, draftsRes].find((r) => r && r.error);
+          if (failed) throw new Error(failed.error.message);
           const rulesCount = rulesRes.count || 0;
           const execs = execRes.data || [];
           const alerts = alertsRes.data || [];
@@ -2120,6 +2122,7 @@ async function loadSectionData(routePath, title) {
       if (routePath === "/automation/rules") {
         try {
           const res = await client.from("automation_rules").select("*").order("created_at", { ascending: false });
+          if (res.error) throw new Error(res.error.message);
           const rules = res.data || [];
           body.innerHTML = `<div class="card" style="margin-bottom:1rem;"><h3>📋 قواعد الأتمتة</h3></div>${rules.length ? rules.map(r => `<div class="card" style="margin-bottom:0.75rem;"><h4>${r.rule_name_ar || r.rule_name}</h4><p class="muted">${r.description || ''}</p><p class="muted" style="font-size:0.85rem;">نوع: ${r.rule_type} | مشغل: ${r.trigger_type} | ${r.is_enabled ? 'مفعل' : 'معطل'}</p></div>`).join('') : sectionEmptyHtml('لا توجد قواعد بعد.')}`;
         } catch (e) { body.innerHTML = sectionErrorHtml("تعذر تحميل القواعد: " + e.message); }
@@ -2128,18 +2131,21 @@ async function loadSectionData(routePath, title) {
       if (routePath === "/automation/reorder") {
         try {
           const [settingsRes, draftsRes] = await Promise.all([
-            client.from("reorder_settings").select("*, products(name), suppliers(name)").order("created_at", { ascending: false }),
-            client.from("auto_purchase_drafts").select("*, products(name), suppliers(name)").order("created_at", { ascending: false })
+            client.from("reorder_settings").select("*, medicines(trade_name_ar)").order("created_at", { ascending: false }),
+            client.from("auto_purchase_drafts").select("*, medicines(trade_name_ar), suppliers(name)").order("created_at", { ascending: false })
           ]);
+          const failed = [settingsRes, draftsRes].find((r) => r && r.error);
+          if (failed) throw new Error(failed.error.message);
           const settings = settingsRes.data || [];
           const drafts = draftsRes.data || [];
-          body.innerHTML = `<div class="card" style="margin-bottom:1rem;"><h3>🛒 إعادة الطلب التلقائي</h3></div><div class="card" style="margin-bottom:1rem;"><h4>إعدادات</h4>${settings.length ? settings.map(s => `<div style="padding:0.75rem;border-bottom:1px solid #eee;"><strong>${s.products?.name||'—'}</strong> - حد أدنى:${s.min_stock} نقطة إعادة:${s.reorder_point} كمية:${s.reorder_quantity} ${s.auto_reorder_enabled?'✅':'❌'}</div>`).join('') : sectionEmptyHtml('لا توجد إعدادات.')}</div><div class="card"><h4>مسودات</h4>${drafts.length ? drafts.map(d => `<div style="padding:0.75rem;border-bottom:1px solid #eee;"><strong>${d.draft_number}</strong> - ${d.products?.name||'—'} - كمية:${d.suggested_quantity} <span style="color:${d.status==='pending_approval'?'#f59e0b':d.status==='approved'?'#16a34a':'#dc2626'};">${d.status}</span></div>`).join('') : sectionEmptyHtml('لا توجد مسودات.')}</div>`;
+          body.innerHTML = `<div class="card" style="margin-bottom:1rem;"><h3>🛒 إعادة الطلب التلقائي</h3></div><div class="card" style="margin-bottom:1rem;"><h4>إعدادات</h4>${settings.length ? settings.map(s => `<div style="padding:0.75rem;border-bottom:1px solid #eee;"><strong>${s.medicines?.trade_name_ar||'—'}</strong> - حد أدنى:${s.min_stock} نقطة إعادة:${s.reorder_point} كمية:${s.reorder_quantity} ${s.auto_reorder_enabled?'✅':'❌'}</div>`).join('') : sectionEmptyHtml('لا توجد إعدادات.')}</div><div class="card"><h4>مسودات</h4>${drafts.length ? drafts.map(d => `<div style="padding:0.75rem;border-bottom:1px solid #eee;"><strong>${d.draft_number}</strong> - ${d.medicines?.trade_name_ar||'—'} - كمية:${d.suggested_quantity} <span style="color:${d.status==='pending_approval'?'#f59e0b':d.status==='approved'?'#16a34a':'#dc2626'};">${d.status}</span></div>`).join('') : sectionEmptyHtml('لا توجد مسودات.')}</div>`;
         } catch (e) { body.innerHTML = sectionErrorHtml("تعذر تحميل إعادة الطلب: " + e.message); }
         return;
       }
       if (routePath === "/automation/alerts") {
         try {
           const res = await client.from("automation_alerts").select("*").order("created_at", { ascending: false }).limit(50);
+          if (res.error) throw new Error(res.error.message);
           const alerts = res.data || [];
           body.innerHTML = `<div class="card" style="margin-bottom:1rem;"><h3>🔔 التنبيهات المجدولة</h3></div>${alerts.length ? alerts.map(a => `<div class="card" style="margin-bottom:0.75rem;border-right:4px solid ${a.severity==='critical'?'#dc2626':a.severity==='high'?'#f59e0b':'#3b82f6'};"><div style="display:flex;justify-content:space-between;"><strong>${a.title_ar||a.title}</strong><span class="muted">${a.severity}</span></div><p>${a.message_ar||a.message}</p><p class="muted" style="font-size:0.85rem;">${new Date(a.created_at).toLocaleString('ar-EG')}</p></div>`).join('') : sectionEmptyHtml('لا توجد تنبيهات.')}`;
         } catch (e) { body.innerHTML = sectionErrorHtml("تعذر تحميل التنبيهات: " + e.message); }
@@ -2148,6 +2154,7 @@ async function loadSectionData(routePath, title) {
       if (routePath === "/automation/executions") {
         try {
           const res = await client.from("automation_executions").select("*").order("started_at", { ascending: false }).limit(100);
+          if (res.error) throw new Error(res.error.message);
           const execs = res.data || [];
           body.innerHTML = `<div class="card" style="margin-bottom:1rem;"><h3>📊 سجل التنفيذ</h3></div>${execs.length ? execs.map(e => `<div class="card" style="margin-bottom:0.75rem;"><div style="display:flex;justify-content:space-between;"><strong>${e.execution_status==='success'?'✅ ناجح':e.execution_status==='failed'?'❌ فاشل':'⏳ قيد التنفيذ'} - ${e.trigger_source||'—'}</strong><span class="muted">${new Date(e.started_at).toLocaleString('ar-EG')}</span></div><p>${e.result_summary||''}</p>${e.error_message?`<p style="color:#dc2626;">خطأ: ${e.error_message}</p>`:''}${e.duration_ms?`<p class="muted" style="font-size:0.85rem;">المدة: ${e.duration_ms}ملي ثانية</p>`:''}</div>`).join('') : sectionEmptyHtml('لا توجد تنفيذات بعد.')}`;
         } catch (e) { body.innerHTML = sectionErrorHtml("تعذر تحميل سجل التنفيذ: " + e.message); }
