@@ -730,7 +730,7 @@
           </div>
           <div style="display:flex;gap:0.5rem;">
             <button class="btn" onclick="printGrReceipt('${gr.id}')">🖨️ طباعة</button>
-            <a class="btn" href="/purchases/orders/${po.id}">🔙 返回 بـ 2017-2018</a>
+            <a class="btn" href="/purchases/orders/${po.id}">🔙 رجوع</a>
           </div>
         </div>
 
@@ -799,7 +799,7 @@
 
         <div style="margin-bottom:1rem;">
           <button class="btn success" onclick="postGrReceipt()" style="margin-right:0.5rem;">✅ تأكيد الإصدار (Post)</button>
-          <button class="btn" onclick="navigate('/purchases/orders/${po.id}')">🔙 返回</button>
+          <button class="btn" onclick="navigate('/purchases/orders/${po.id}')">🔙 رجوع</button>
         </div>
       </div>
     `;

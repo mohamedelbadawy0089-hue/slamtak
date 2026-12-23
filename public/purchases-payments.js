@@ -106,7 +106,7 @@
           <h1 style="margin:0;font-size:1.5rem;">💰 مدفوعات الموردين</h1>
           <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
             <button class="btn primary" onclick="showAddPaymentModal()">➕ دفعة جديدة</button>
-            <a class="btn" href="/purchases">🔙返回</a>
+            <a class="btn" href="/purchases">🔙 رجوع</a>
           </div>
         </div>
 

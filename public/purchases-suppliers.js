@@ -132,7 +132,7 @@
           <h1 style="margin:0;font-size:1.5rem;">🏭 الموردون</h1>
           <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
             <button class="btn primary" onclick="showAddSupplierModal()">➕ مورد جديد</button>
-            <a class="btn" href="/purchases">🔙返回</a>
+            <a class="btn" href="/purchases">🔙 رجوع</a>
           </div>
         </div>
 

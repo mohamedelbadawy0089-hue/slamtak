@@ -111,7 +111,7 @@
       <div class="card" style="animation:fadeIn 0.3s ease-in;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;flex-wrap:wrap;gap:0.5rem;">
           <h1 style="margin:0;font-size:1.5rem;">📌 اعتمادات المشتريات</h1>
-          <a class="btn" href="/purchases">🔙 返回</a>
+          <a class="btn" href="/purchases">🔙 رجوع</a>
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0.75rem;margin-bottom:1rem;">

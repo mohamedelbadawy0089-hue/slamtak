@@ -1873,7 +1873,7 @@ async function loadSectionData(routePath, title) {
           body.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
               <h3>👥 إدارة الموظفين</h3>
-              <a class="btn" data-link href="/hr/permissions">⚙️ إدارة الصلاحيات</a>
+              <a class="btn" data-link href="/team">⚙️ إدارة الصلاحيات</a>
             </div>
             <div class="card" style="margin-bottom:1rem;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:0.75rem;">
               <p style="margin:0;font-size:0.95rem;">🔑 هذه الصفحة خاصة بالمدير − سجل موظفي الحساب وربطه بصلاحيات دقيقة</p>
@@ -1901,7 +1901,7 @@ async function loadSectionData(routePath, title) {
                         <td style="padding:0.5rem;">${e.hired_on || "—"}</td>
                         <td style="padding:0.5rem;">${e.is_active === false ? "موقوف" : "نشط"}</td>
                         <td style="padding:0.5rem;color:#475569;">يمكنك تعديل الصلاحيات المقترنة</td>
-                        <td style="padding:0.5rem;"><a class="btn secondary" data-link href="/hr/permissions?employee=${e.id}">تعديل الصلاحيات</a></td>
+                        <td style="padding:0.5rem;"><a class="btn secondary" data-link href="/team">تعديل الصلاحيات</a></td>
                       </tr>
                     `).join("")}
                   </tbody>
@@ -1910,7 +1910,7 @@ async function loadSectionData(routePath, title) {
             ` : sectionEmptyHtml("لا يوجد موظفون في هذا الحساب بعد.")}
             <div style="margin-top:1rem;">
               <p></p>
-              <p class="muted">تسجيل الدخول → ربط عضو → يجب حساب프로필 재고 관리 →</p>
+              <p class="muted">إضافة الموظف هنا تسجّل بياناته في سجل الموظفين؛ ربط الحساب بالأدوار والصلاحيات يتم من صفحة الفريق.</p>
             </div>
           `;
         } catch (e) { body.innerHTML = sectionErrorHtml("تعذر تحميل الموظفين: " + e.message); }

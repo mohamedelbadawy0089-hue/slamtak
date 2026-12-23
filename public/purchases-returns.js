@@ -105,7 +105,7 @@
             <input type="text" id="return-search" placeholder="🔍 بحث بـ رقم أو اسم..."
               style="padding:0.4rem;border:1px solid #ddd;border-radius:4px;font-size:0.9rem;width:250px;"
               oninput="filterReturns(this.value)">
-            <a class="btn" href="/purchases">🔙返回</a>
+            <a class="btn" href="/purchases">🔙 رجوع</a>
           </div>
         </div>
 
