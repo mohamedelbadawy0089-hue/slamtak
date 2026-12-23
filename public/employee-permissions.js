@@ -20,10 +20,11 @@
     try {
       const { data, error } = await client.rpc('rbac_my_context');
       if (error || !data || !data.authenticated) return false;
-      if (data.is_owner) return true;
-      if (data.can_manage_users) return true;
+      if (data.is_owner || data.full || data.can_manage_users || data.can_manage_employees) return true;
       const perms = data.permissions || {};
-      return !!(perms['employees.manage'] || perms['users.manage'] || perms['employees.view']);
+      // صلاحيات إدارة الموظفين في مخطط 20261108 تحت وحدة users.
+      return !!(perms['users.user.invite'] || perms['users.permission.grant'] ||
+                perms['users.user.suspend'] || perms['users.role.manage']);
     } catch (_) {
       return false;
     }
@@ -35,9 +36,14 @@
   async function canViewEmployees(client) {
     if (!client) return false;
     try {
-      const ctx = await loadPermissionContext(client, { id: 'test' });
-      const flags = ctx.permissions || {};
-      return !!(flags['employees.view'] || flags['employees.read'] || flags['users.view'] || flags['users.read']);
+      const { data, error } = await client.rpc('rbac_my_context');
+      if (error || !data || !data.authenticated) return false;
+      if (data.is_owner || data.full) return true;
+      const flags = data.permissions || {};
+      // قراءة الموظفين وإدارتهم في مخطط 20261108 تحت وحدة users.
+      return !!(flags['users.user.read'] || flags['users.user.invite'] ||
+                flags['users.permission.grant'] || flags['users.user.suspend'] ||
+                flags['users.role.manage']);
     } catch (_) {
       return false;
     }
@@ -55,11 +61,12 @@
       if (error || !data) return [];
 
       const perms = Array.isArray(data) ? data : [];
+      // كتالوج 20261108: صلاحيات الموظفين/المستخدمين تبدأ بـusers.
       return perms
-        .filter(p => p.name && p.name.startsWith('employees.'))
+        .filter(p => p && p.name && p.name.startsWith('users.'))
         .map(p => ({
           key: p.name,
-          label: p.name_ar || p.name,
+          label: p.name_ar || p.label || p.name,
           description: p.description || ''
         }));
     } catch (_) {
