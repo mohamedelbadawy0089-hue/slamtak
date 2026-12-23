@@ -58,16 +58,16 @@
         <nav class="app-nav" aria-label="التنقل الرئيسي">
           <a href="/" data-link class="nav-link">🏠 الرئيسية</a>
           <a href="/inventory" data-link class="nav-link" data-perm="inventory.read">📦 المخزون</a>
-          <a href="/receiving" data-link class="nav-link" data-perm="purchases.read">📥 الاستلام</a>
+          <a href="/receiving" data-link class="nav-link" data-perm="purchasing.read">📥 الاستلام</a>
           <a href="/sales" data-link class="nav-link accent" data-perm="sales.read">🛍️ المبيعات</a>
-          <a href="/purchases" data-link class="nav-link" data-perm="purchases.read">🛒 المشتريات</a>
-          <a href="/hr" data-link class="nav-link" data-perm="employees.view" style="background:#667eea;color:white;font-weight:bold;">👥 HRM</a>
+          <a href="/purchases" data-link class="nav-link" data-perm="purchasing.read">🛒 المشتريات</a>
+          <a href="/hr" data-link class="nav-link" data-perm="hr.employee.read" style="background:#667eea;color:white;font-weight:bold;">👥 HRM</a>
           <a href="/delivery" data-link class="nav-link" data-perm="sales.read" style="background:#dc2626;color:white;font-weight:bold;">🚚 التوصيل</a>
-          <a href="/customer-service" data-link class="nav-link" data-perm="customers.read" style="background:#2563eb;color:white;font-weight:bold;">🎧 CRM</a>
-          <a href="/automation" data-link class="nav-link" data-perm="settings.read" style="background:#16a34a;color:white;font-weight:bold;">⚡ الأتمتة</a>
+          <a href="/customer-service" data-link class="nav-link" data-perm="customer_service.view" style="background:#2563eb;color:white;font-weight:bold;">🎧 CRM</a>
+          <a href="/automation" data-link class="nav-link" data-perm="settings.tenant.update" style="background:#16a34a;color:white;font-weight:bold;">⚡ الأتمتة</a>
           <a href="/financial" data-link class="nav-link" data-perm="reports.read">💰 المالية</a>
           <a href="/reports" data-link class="nav-link" data-perm="reports.read">📊 التقارير</a>
-          <a href="/team" data-link class="nav-link" data-perm="users.read">👥 الفريق</a>
+          <a href="/team" data-link class="nav-link" data-perm="users.user.read">👥 الفريق</a>
         </nav>
         <main style="padding:1rem;">
           ${statsHtml}

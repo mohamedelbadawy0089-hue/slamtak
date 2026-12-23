@@ -107,10 +107,11 @@ function mpNoView(perm, label) {
 // =====================================================================================
 async function mpPriceLists(body, client) {
   await mpScope(client);
-  if (!can("pricing.view")) { body.innerHTML = mpNoView("pricing.view", "قوائم الأسعار"); return; }
-  const canCreate = can("pricing.create");
-  const canUpdate = can("pricing.update");
-  const canDelete = can("pricing.delete");
+  // صلاحيات الأسعار في كتالوج 20261108: قراءة catalog.price.read وتعديل catalog.price.update.
+  if (!can("catalog.price.read")) { body.innerHTML = mpNoView("catalog.price.read", "قوائم الأسعار"); return; }
+  const canCreate = can("catalog.price.update");
+  const canUpdate = can("catalog.price.update");
+  const canDelete = can("catalog.price.update");
 
   // المخطط الفعلي (هجرة 0001): price_lists(code,name,is_default) و
   // price_list_items(medicine_id,unit_id,price,min_price) بوحدة بيع من
@@ -229,7 +230,7 @@ async function mpPriceLists(body, client) {
       </div>
       <div><button class="btn" type="submit" style="background:#7c3aed;color:#fff;">💾 حفظ القائمة</button></div>
       <p class="rbac-error-line" id="mp-pricelist-error" style="margin:0;"></p>
-    </form>` : `<div class="card"><p class="muted" style="margin:0;">لا تملك صلاحية إنشاء قوائم أسعار (<code>pricing.create</code>) — العرض فقط.</p></div>`}
+    </form>` : `<div class="card"><p class="muted" style="margin:0;">لا تملك صلاحية إنشاء قوائم أسعار (<code>catalog.price.update</code>) — العرض فقط.</p></div>`}
 
     ${lists.length ? cards : mpEmpty("لا توجد قوائم أسعار بعد.")}
   `;
@@ -322,11 +323,13 @@ async function mpPriceLists(body, client) {
 // =====================================================================================
 async function mpPromotions(body, client) {
   const scope = await mpScope(client);
-  if (!can("pricing.view")) { body.innerHTML = mpNoView("pricing.view", "العروض والحملات"); return; }
-  const canCreate = can("pricing.create");
-  const canUpdate = can("pricing.update");
-  const canApprove = can("pricing.approve");
-  const canReject = can("pricing.reject");
+  // صلاحيات العروض في كتالوج 20261108: القراءة catalog.price.read، التعديل catalog.price.update،
+  // الاعتماد والرفض sales.discount.override.
+  if (!can("catalog.price.read")) { body.innerHTML = mpNoView("catalog.price.read", "العروض والحملات"); return; }
+  const canCreate = can("catalog.price.update");
+  const canUpdate = can("catalog.price.update");
+  const canApprove = can("sales.discount.override");
+  const canReject = can("sales.discount.override");
 
   // أعمدة 0011 الفعلية: `name` هو الاسم المعروض (لا عمود عربي ثانٍ)، ولا مخزن
   // على العرض ولا نوع مزدوج. الصنف في هذا المخطط medicines، فقيمة applies_to
@@ -377,8 +380,8 @@ async function mpPromotions(body, client) {
     <div class="card" style="margin-bottom:1rem;">
       <h3 style="margin-top:0;">🎉 العروض والحملات</h3>
       <p class="muted" style="font-size:0.85rem;margin:0;">
-        العرض يمر بمسودة ← اعتماد ← تفعيل. التفعيل والاعتماد يتطلبان <code>pricing.approve</code>، والرفض يتطلب
-        <code>pricing.reject</code>، وكل ذلك مفروض بمُشغّل على جدول العروض.
+        العرض يمر بمسودة ← اعتماد ← تفعيل. الاعتماد والرفض يتطلبان <code>sales.discount.override</code>،
+        وكل ذلك مفروض بمُشغّل على جدول العروض.
       </p>
     </div>
 
@@ -408,7 +411,7 @@ async function mpPromotions(body, client) {
       </div>
       <div><button class="btn" type="submit" style="background:#7c3aed;color:#fff;">💾 حفظ كمسودة</button></div>
       <p class="rbac-error-line" id="mp-promo-error" style="margin:0;"></p>
-    </form>` : `<div class="card"><p class="muted" style="margin:0;">لا تملك صلاحية إنشاء العروض (<code>pricing.create</code>).</p></div>`}
+    </form>` : `<div class="card"><p class="muted" style="margin:0;">لا تملك صلاحية إنشاء العروض (<code>catalog.price.update</code>).</p></div>`}
 
     ${promos.length ? cards : mpEmpty("لا توجد عروض بعد.")}
   `;
