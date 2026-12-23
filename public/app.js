@@ -597,6 +597,9 @@ const FULL_ACCESS_ROLES = ["super admin", "tenant admin", "super_admin", "tenant
 function isManagerRole(role) {
   const r = String(role || "").toLowerCase().replace(/[\s_-]+/g, " ").trim();
   if (!r) return false; // دور غير معروف → يعامل موظفاً (الأقل صلاحيات)
+  // أسماء الأدوار النظامية في مخطط 20261108 عربية (roles.name)، والجلسة تحمل الاسم.
+  // بدونها يُوجه المالك والمدير إلى /employee فلا تُفتح اللوحة الرئيسية أبدًا.
+  if (["المالك", "مدير المخزن", "مدير النظام", "مدير المنصة", "مالك", "مدير"].indexOf(String(role || "").trim()) !== -1) return true;
   if (r === "manager" || r === "owner" || r === "admin") return true;
   return r.indexOf("admin") !== -1
     || FULL_ACCESS_ROLES.map((x) => x.toLowerCase().replace(/[\s_-]+/g, " ")).indexOf(r) !== -1;

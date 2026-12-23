@@ -20,12 +20,12 @@
     const statsHtml = `
       <div class="dashboard-stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin-bottom:1rem;">
         <div class="card text-center" style="padding:1rem;">
-          <div style="font-size:2.5rem;font-weight:bold;color:#2563eb;" id="stat-products">0</div>
+          <div style="font-size:2.5rem;font-weight:bold;color:#2563eb;" id="stat-medicines">0</div>
           <div class="muted" style="font-size:0.85rem;">الأصناف</div>
         </div>
         <div class="card text-center" style="padding:1rem;">
-          <div style="font-size:2.5rem;font-weight:bold;color:#16a34a;" id="stat-inventory">0</div>
-          <div class="muted" style="font-size:0.85rem;">.unitات في المخزن</div>
+          <div style="font-size:2.5rem;font-weight:bold;color:#16a34a;" id="stat-stock-batches">0</div>
+          <div class="muted" style="font-size:0.85rem;">تشغيلات في المخزن</div>
         </div>
         <div class="card text-center" style="padding:1rem;">
           <div style="font-size:2.5rem;font-weight:bold;color:#7c3aed;" id="stat-suppliers">0</div>
@@ -95,6 +95,9 @@
       </div>
     `;
     
+    // إظهار الإحصائيات التي جُلبها fetchTenantDashboardData
+    updateStats(ctx.stats);
+
     // Tenancy isolation notice
     const isolationNotice = document.createElement('div');
     isolationNotice.style.cssText = 'background:#f0f9ff;border:1px solid #93d0ff;border-radius:8px;padding:0.75rem;margin-bottom:1rem;color:#0c4a6e;font-size:0.85rem;';
@@ -145,22 +148,36 @@
         tenant_id: data.tenant_id,
         warehouse_id: data.warehouse_id,
         warehouse_name: data.warehouse_name || '',
-        tenant_name: ''
+        warehouse_code: data.warehouse_code || '',
+        tenant_name: data.tenant_name || ''
       };
-      
+
+      // الجداول في مخطط 20261108: الأصناف medicines والمخزون stock_batches
+      // (لا products ولا inventory). والعدّ الدقيق عبر count: 'exact' بلا جلب صفوف.
+      const countRows = async (table) => {
+        const { count, error } = await client
+          .from(table)
+          .select('id', { count: 'exact', head: true });
+        if (error) {
+          console.warn(`fetchTenantDashboardData: ${table} error:`, error.message);
+          return 0;
+        }
+        return count ?? 0;
+      };
+
       // جلب statistics سريعة
       try {
-        const [products, inventory, suppliers, customers, employees] = await Promise.all([
-          client.from('products').select('id').limit(1).then(r => r.data?.length || 0),
-          client.from('inventory').select('id').limit(1).then(r => r.data?.length || 0),
-          client.from('suppliers').select('id').limit(1).then(r => r.data?.length || 0),
-          client.from('customers').select('id').limit(1).then(r => r.data?.length || 0),
-          client.from('employees').select('id').limit(1).then(r => r.data?.length || 0)
+        const [medicines, stock_batches, suppliers, customers, employees] = await Promise.all([
+          countRows('medicines'),
+          countRows('stock_batches'),
+          countRows('suppliers'),
+          countRows('customers'),
+          countRows('employees')
         ]);
         
         return {
           ...ctx,
-          stats: { products, inventory, suppliers, customers, employees }
+          stats: { medicines, stock_batches, suppliers, customers, employees }
         };
       } catch (e) {
         console.warn('fetchTenantDashboardData: stats error:', e.message);
@@ -181,8 +198,8 @@
     
     const sel = (id) => document.getElementById(id);
     
-    if (sel('stat-products')) sel('stat-products').textContent = stats.products ?? 0;
-    if (sel('stat-inventory')) sel('stat-inventory').textContent = stats.inventory ?? 0;
+    if (sel('stat-medicines')) sel('stat-medicines').textContent = stats.medicines ?? 0;
+    if (sel('stat-stock-batches')) sel('stat-stock-batches').textContent = stats.stock_batches ?? 0;
     if (sel('stat-suppliers')) sel('stat-suppliers').textContent = stats.suppliers ?? 0;
     if (sel('stat-customers')) sel('stat-customers').textContent = stats.customers ?? 0;
     if (sel('stat-employees')) sel('stat-employees').textContent = stats.employees ?? 0;
