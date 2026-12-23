@@ -1017,7 +1017,7 @@ function renderRouteView(routePath, session) {
   if (!appEl) return;
 
   // Local login / new-warehouse forms (no backend required).
-  if (routePath === "/login" || routePath === "/register") {
+  if (routePath === "/login" || routePath === "/register" || routePath === "/register/store") {
     renderAuth(appEl, routePath);
     return;
   }
@@ -3568,14 +3568,14 @@ function renderAuth(appEl, routePath) {
               <div id="governorate-menu" style="display:none;position:absolute;top:100%;right:0;left:0;background:#fff;border:1px solid #ccc;border-radius:6px;max-height:200px;overflow-y:auto;z-index:50;box-shadow:0 4px 12px rgba(0,0,0,0.15);"></div>
             </div>
           </label>` : "")}
-          ${isRegister ? `<label>البريد الإلكتروني
+          ${isIndependentStore ? "" : isRegister ? `<label>البريد الإلكتروني
             <input type="email" name="email" required placeholder="user@example.com" style="width:100%;padding:0.5rem;margin-top:0.25rem;" />
           </label>` : `<label>اسم المستخدم
             <input type="text" name="login" required autocomplete="username" placeholder="مثال: ahmed.ali" dir="ltr" style="width:100%;padding:0.5rem;margin-top:0.25rem;text-align:left;" />
           </label>`}
-          <label>كلمة المرور
+          ${isIndependentStore ? "" : `<label>كلمة المرور
             <input type="password" name="password" required minlength="6" placeholder="••••••" style="width:100%;padding:0.5rem;margin-top:0.25rem;" />
-          </label>
+          </label>`}
           ${isRegister ? `
           <label>تأكيد كلمة المرور
             <input type="password" name="password2" required minlength="6" placeholder="••••••" style="width:100%;padding:0.5rem;margin-top:0.25rem;" />
@@ -3612,24 +3612,22 @@ function renderAuth(appEl, routePath) {
     const identifier = String((isRegister ? fd.get("email") : fd.get("login")) || fd.get("email") || "").trim();
     let email = identifier;
     const password = String(fd.get("password") || "");
-    const warehouse = String(fd.get("warehouse") || "").trim();
+    const warehouse = String(fd.get("warehouse") || fd.get("store_name") || "").trim();
     const errEl = document.getElementById("auth-form-error");
     const setError = (m) => { if (errEl) errEl.textContent = m; };
+    let phone = "", governorate = "", password2 = "", adminPassword = "", adminPassword2 = "";
     if (isIndependentStore) {
-      const email = String(fd.get("email") || "").trim();
-      const password = String(fd.get("password") || "");
-      const storeName = String(fd.get("store_name") || "").trim();
-      const phone = String(fd.get("phone") || "").trim().replace(/[^0-9]/g, "");
-      const governorate = String(fd.get("governorate") || "").trim();
-      const adminPassword = String(fd.get("admin_password") || "").trim();
+      email = String(fd.get("email") || "").trim();
+      phone = String(fd.get("phone") || "").trim().replace(/[^0-9]/g, "");
+      governorate = String(fd.get("governorate") || "").trim();
+      adminPassword = String(fd.get("admin_password") || "").trim();
 
       if (!email || password.length < 6) { setError("أدخل البريد وكلمة مرور من 6 أحرف على الأقل"); return; }
-      if (!storeName) { setError("أدخل اسم المخزن"); return; }
+      if (!warehouse) { setError("أدخل اسم المخزن"); return; }
       if (phone && !/^01[0125][0-9]{8}$/.test(phone)) { setError("رقم التليفون غير صحيح — مثال: 01012345678"); return; }
       if (governorate && !GOVERNORATES.some(g => g.indexOf(governorate) !== -1)) { setError("المحافظة غير موجودة — اختر من القائمة"); return; }
-    }
-    let phone = "", governorate = "", password2 = "", adminPassword = "", adminPassword2 = "";
-    if (isRegister) {
+      if (adminPassword && adminPassword.length < 6) { setError("كلمة مرور المدير يجب ألا تقل عن 6 أحرف"); return; }
+    } else if (isRegister) {
       phone = String(fd.get("phone") || "").trim().replace(/[^0-9]/g, "");
       governorate = String(fd.get("governorate") || "").trim();
       password2 = String(fd.get("password2") || "");
@@ -3652,20 +3650,8 @@ function renderAuth(appEl, routePath) {
       return;
     }
     try {
-      if (isIndependentStore) {
-        const res = await api("/api/auth/register-store", {
-          method: "POST",
-          body: { email: email, password: password, store_name: storeName, phone: phone, governorate: governorate, admin_password: adminPassword }
-        });
-        clearSession();
-        clearStep2Mark();
-        authFlash = "تم إنشاء مخزنك المستقل بنجاح: " + (res.store_name || storeName) + " (الرمز: " + (res.warehouse_code || "—") + ")";
-        navigate("/login");
-        return;
-      }
-
-      if (isRegister) {
-        // 1) إنشاء حساب المخزن (Supabase Auth signUp)
+      if (isIndependentStore || isRegister) {
+        // 1) إنشاء حساب المخزن (Supabase Auth signUp) للشاشتين
         const { data, error } = await client.auth.signUp({
           email: email,
           password: password,
@@ -3673,30 +3659,44 @@ function renderAuth(appEl, routePath) {
         });
         if (error) { setError(authErrorMessage(error)); return; }
         const user = data && data.user;
-        if (user) {
-          // 2) حفظ البيانات الكاملة في جداول Supabase (أفضل جهد — خاضع لـ RLS)
+        // 2) إنشاء المستأجر والمخزن والعضوية والمالك على الخادم
+        //    register_warehouse_v2 تعمل بجلسة المصادقة فقط؛ بلا جلسة (تفعيل
+        //    البريد) لا تُنشأ جداول الأعمال ويُعرض للمستخدم سبب صريح عند الفشل.
+        if (user && data && data.session) {
           try {
-            const adminHash = await sha256b64url(adminPassword);
-            // كل منطق التسجيل (مستأجر/مخزن/ملف/بصمة) يعمل على الخادم —
-            // وليس بالواجهة؛ إن لم توجد جلسة بعد التفعيل يبقى فشل إنشاء الربط صامتاً
-            if (user && data && data.session) {
-              const ws = await client.rpc("register_warehouse_v2", {
-                p_name: warehouse,
-                p_phone: phone,
-                p_governorate: governorate,
-                p_admin_hash: adminHash
-              });
-              if (ws && ws.error) console.warn("register_warehouse_v2:", ws.error.message);
+            const adminHash = adminPassword ? await sha256b64url(adminPassword) : "";
+            const ws = await client.rpc("register_warehouse_v2", {
+              p_name: warehouse,
+              p_phone: phone,
+              p_governorate: governorate,
+              p_admin_hash: adminHash
+            });
+            if (ws && ws.error) {
+              setError("تم إنشاء الحساب لكن تعذر إنشاء المخزن: " + String(ws.error.message || "خطأ غير معروف"));
+              try { await client.auth.signOut(); } catch (_) { /* ignore */ }
+              clearSession();
+              clearStep2Mark();
+              return;
             }
-          } catch (_) { /* الجلسة غير مكتملة أو رفض الخادم — لا سلوك هادئ تفعل الواجهة */ }
+          } catch (rpcErr) {
+            setError("تم إنشاء الحساب لكن تعذر إنشاء المخزن: " + String((rpcErr && rpcErr.message) || "تعذر الاتصال بالخادم"));
+            try { await client.auth.signOut(); } catch (_) { /* ignore */ }
+            clearSession();
+            clearStep2Mark();
+            return;
+          }
         }
         // إنشاء الحساب نجح → تسجيل خروج فوري وتوجيه لصفحة الدخول برسالة
         try { await client.auth.signOut(); } catch (_) { /* لا جلسة إن طُلب تفعيل */ }
         clearSession();
         clearStep2Mark();
-        authFlash = data && data.session
-          ? "تم إنشاء الحساب بنجاح، يرجى تسجيل الدخول"
-          : "تم إنشاء الحساب بنجاح، يرجى تسجيل الدخول بعد تفعيل حسابك عبر البريد";
+        if (data && data.session) {
+          authFlash = isIndependentStore
+            ? "تم إنشاء مخزنك المستقل بنجاح، يرجى تسجيل الدخول"
+            : "تم إنشاء الحساب بنجاح، يرجى تسجيل الدخول";
+        } else {
+          authFlash = "تم إنشاء الحساب بنجاح، يرجى تسجيل الدخول بعد تفعيل حسابك عبر البريد";
+        }
         navigate("/login");
         return;
       }
