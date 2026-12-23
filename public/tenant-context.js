@@ -72,22 +72,27 @@ window.TenantContext = (function() {
       console.warn(' getCurrentContext rpc error:', err.message);
     }
 
-    // فشل الاستعلام - حاول الاستعلام المباشر
+    // فشل الاستعلام - حاول الاستعلام المباشر من tenant_memberships (مخطط 20261108؛
+    // جدول user_warehouses غير موجود فيه).
     try {
-      const { data: uwData, error: uwError } = await client
-        .from('user_warehouses')
-        .select('tenant_id, warehouse_id, is_default')
-        .eq('user_id', client.auth.getUser().then ? undefined : getCurrentSession()?.id || '00000000-0000-0000-0000-000000000000')
-        .order('is_default', { ascending: false })
-        .limit(1)
-        .single();
-
-      if (!uwError && uwData) {
-        return {
-          tenant_id: uwData.tenant_id,
-          warehouse_id: uwData.warehouse_id,
-          is_default: uwData.is_default
-        };
+      const session = getCurrentSession();
+      const uid = session && session.id;
+      if (uid) {
+        const { data: memRows, error: memError } = await client
+          .from('tenant_memberships')
+          .select('tenant_id, warehouse_id')
+          .eq('user_id', uid)
+          .eq('status', 'active')
+          .order('joined_at', { ascending: false })
+          .limit(1);
+        const mem = (!memError && Array.isArray(memRows)) ? memRows[0] : null;
+        if (mem) {
+          return {
+            tenant_id: mem.tenant_id,
+            warehouse_id: mem.warehouse_id,
+            is_default: true
+          };
+        }
       }
     } catch (_) {}
 
