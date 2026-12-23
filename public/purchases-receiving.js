@@ -88,15 +88,7 @@
       // موجود في الهجرات (0001 و0007).
       const poRes = await client
         .from('purchase_orders')
-        .select(`
-          *,
-          supplier:suppliers(id,name,code,phone,email),
-          items:purchase_order_items(
-            *,
-            medicine:medicines(id,sku,trade_name_ar,trade_name_en,scientific_name,form,strength,is_active,
-              medicine_units(barcode,is_base,unit:units(name)))
-          )
-        `)
+        .select('*,supplier:suppliers(id,name,code,phone,email),items:purchase_order_items(*,medicine:medicines(id,sku,trade_name_ar,trade_name_en,scientific_name,form,strength,is_active,medicine_units(barcode,is_base,unit:units(name))))')
         .eq('id', poId)
         .single();
 
@@ -126,7 +118,7 @@
           .from('goods_receipts')
           .select('*,items:goods_receipt_items(*)')
           .eq('purchase_order_id', poId)
-          .order('created_at', { ascending: false })
+          .order('received_at', { ascending: false })
           .limit(10);
 
         receivedItems = grRes.data || [];
@@ -237,7 +229,7 @@
     const gr = receivedItems.find(r => r.id === grId);
     if (!gr) return 0;
     const ri = gr.items ? (gr.items.find(i => i.purchase_order_item_id === itemId) || {}) : {};
-    return Number(ri.quantity) || 0;
+    return Number(ri.qty_entered != null ? ri.qty_entered : ri.qty) || 0;
   }
 
   function getRemainingQty(item) {
@@ -490,14 +482,15 @@
           <h3 style="margin:0 0 0.5rem 0;">📦 إيصالات الاستلام (${receivedItems.length})</h3>
           ${receivedItems.map(gr => {
             const totalItems = (gr.items || []).length;
-            const totalQty = (gr.items || []).reduce((sum, i) => sum + Number(i.quantity), 0);
+            const lineQty = function(i) { return Number(i.qty_entered != null ? i.qty_entered : i.qty) || 0; };
+            const totalQty = (gr.items || []).reduce((sum, i) => sum + lineQty(i), 0);
             const totalAmount = (gr.items || []).reduce((sum, i) => {
               const item = items.find(it => it.id === i.purchase_order_item_id);
               if (!item) return sum;
-              return sum + Number(i.quantity) * Number(item.unit_price) * (1 - (item.discount_percent || 0) / 100);
+              return sum + lineQty(i) * Number(item.unit_price) * (1 - (item.discount_percent || 0) / 100);
             }, 0);
 
-            const createdAt = gr.created_at ? new Date(gr.created_at) : new Date();
+            const createdAt = (gr.received_at || gr.created_at) ? new Date(gr.received_at || gr.created_at) : new Date();
             const createdStr = createdAt.toLocaleDateString('ar-EG', { dateStyle: 'medium' });
 
             return `
@@ -546,14 +539,20 @@
     }
 
     try {
-      // إنشاء إيصال استلام
-      const now = new Date().toISOString();
+      // إنشاء إيصال استلام على مخطط 20261108: tenant_id وdoc_number وsupplier_id إلزامية.
+      const tenantId = await window.SlamtakStock.resolveTenantId(client, { tenantId: session.tenant_id });
+      if (!tenantId) {
+        showNotification('تعذر تحديد الحساب (tenant_id) — أعد تسجيل الدخول', 'error');
+        return;
+      }
       const grData = {
-        id: crypto.randomUUID ? crypto.randomUUID() : 'GR-' + now.replace(/[^0-9]/g, '').slice(0, 14),
+        id: window.SlamtakStock.newId('GR'),
+        tenant_id: tenantId,
+        doc_number: 'GR-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(),
         purchase_order_id: currentPOId,
+        supplier_id: currentPO && currentPO.supplier_id,
         warehouse_id: session.warehouse_id || currentPO?.warehouse_id,
         created_by: session.id,
-        created_at: now,
         status: 'draft',
       };
 
@@ -635,18 +634,61 @@
       return;
     }
 
-    // إضافة صنف إلى إيصال الاستلام
+    // إضافة صنف إلى إيصال الاستلام (مخطط 20261108: receipt_id, medicine_id, batch_id, qty...)
+    const tenantId = await window.SlamtakStock.resolveTenantId(client, { tenantId: session.tenant_id });
+    if (!tenantId) {
+      showNotification('تعذر تحديد الحساب (tenant_id) — أعد تسجيل الدخول', 'error');
+      return;
+    }
+    if (!item.medicine_id) {
+      showNotification('الصنف بلا medicine_id — لا يمكن استلامه', 'error');
+      return;
+    }
+    if (!item.batch_number || !item.expiry_date) {
+      showNotification('لا استلام بلا رقم تشغيلة وتاريخ انتهاء — أكملهما في أمر الشراء أولًا', 'error');
+      return;
+    }
+
+    const unit = await window.SlamtakStock.resolveUnit(client, item.medicine_id, item.unit_id);
+    if (unit.error) {
+      showNotification('خطأ: ' + (unit.error.message || 'وحدة الصنف غير معروفة'), 'error');
+      return;
+    }
+    const qtyEntered = Number(remaining);
+    const qtyBase = Math.round(qtyEntered * unit.factor * 1000) / 1000;
+    if (!(qtyBase > 0)) {
+      showNotification('كمية الاستلام تصبح صفرًا بعد التحويل للوحدة الأساسية', 'error');
+      return;
+    }
+    const unitCostEntered = Math.round((Number(item.unit_price) || 0) * (1 - (Number(item.discount_percent) || 0) / 100) * 10000) / 10000;
+    const unitCostBase = Math.round((qtyEntered * unitCostEntered) / qtyBase * 10000) / 10000;
+
+    const batch = await window.SlamtakStock.ensureBatch(client, {
+      tenantId: tenantId,
+      medicineId: item.medicine_id,
+      batchNo: item.batch_number,
+      expiryDate: item.expiry_date,
+      supplierId: currentPO && currentPO.supplier_id,
+    });
+    if (batch.error) {
+      showNotification('خطأ: ' + (batch.error.message || 'فشل تجهيز التشغيلة'), 'error');
+      return;
+    }
+
     const { error } = await client
       .from('goods_receipt_items')
       .insert({
-        id: crypto.randomUUID ? crypto.randomUUID() : 'GRIT-' + Date.now().toString(36),
-        goods_receipt_id: grId,
+        id: window.SlamtakStock.newId('GRI'),
+        tenant_id: tenantId,
+        receipt_id: grId,
         purchase_order_item_id: itemId,
-        product_id: item.product_id,
-        quantity: remaining,
-        unit_price: item.unit_price,
-        discount_percent: item.discount_percent || 0,
-        created_at: new Date().toISOString(),
+        medicine_id: item.medicine_id,
+        batch_id: batch.id,
+        unit_id: unit.unitId,
+        qty: qtyBase,
+        qty_entered: qtyEntered,
+        unit_cost: unitCostBase,
+        unit_cost_entered: unitCostEntered,
       });
 
     if (error) {
@@ -658,6 +700,33 @@
     showNotification('تم إضافة الصنف إلى الاستلام', 'success');
     await loadPurchaseOrder(currentPOId);
   };
+
+  // سطر واحد: PostgREST يرفض الأسطر الجديدة داخل select.
+  const RECEIPT_SELECT = '*,purchase_order:purchase_orders(id,order_number),items:goods_receipt_items(id,qty,qty_entered,unit_cost,unit_id,medicine_id,purchase_order_item_id,medicine:medicines(id,sku,trade_name_ar,trade_name_en),batch:batches(batch_no,expiry_date))';
+
+  // الشاشة بُنيت على أعمدة النظام القديم (quantity/unit_price/created_at/product)؛
+  // نحوّل صفوف 20261108 إلى الشكل نفسه بدل تكرار قوالب العرض.
+  function normalizeReceipt(gr) {
+    return Object.assign({}, gr, {
+      created_at: gr.received_at || gr.posted_at || new Date().toISOString(),
+      items: (gr.items || []).map(function (it) {
+        const med = it.medicine || {};
+        const batch = it.batch || {};
+        return Object.assign({}, it, {
+          quantity: Number(it.qty) || 0,
+          unit_price: Number(it.unit_cost) || 0,
+          discount_percent: 0,
+          product: {
+            name_ar: med.trade_name_ar,
+            name: med.trade_name_en || med.trade_name_ar,
+            barcode: null,
+            sku: med.sku,
+            unit_of_measure: batch.batch_no ? ('تشغيلة ' + batch.batch_no) : '',
+          },
+        });
+      }),
+    });
+  }
 
   // ===== عرض إيصال الاستلام =====
 
@@ -681,14 +750,7 @@
     try {
       const res = await client
         .from('goods_receipts')
-        .select(`
-          *,
-          items:goods_receipt_items(
-            *,
-            product:products(id,name,name_ar,scientific_name,barcode,sku,dosage_form,strength,unit_of_measure),
-            purchase_order:purchase_orders(id,order_number)
-          )
-        `)
+        .select(RECEIPT_SELECT)
         .eq('id', grId)
         .single();
 
@@ -697,7 +759,7 @@
         return;
       }
 
-      renderGRReceiptView(res.data);
+      renderGRReceiptView(normalizeReceipt(res.data));
     } catch (e) {
       console.error('Error:', e);
       showNotification('خطأ: ' + (e.message || 'فشل الجلب'), 'error');
@@ -832,21 +894,77 @@
     showNotification('جارٍ تأكيد إصدار الاستلام...', 'info');
 
     try {
-      const { error } = await client
-        .from('goods_receipts')
-        .update({
-          status: 'posted',
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', grId);
-
-      if (error) {
-        console.error('Error:', error);
-        showNotification('خطأ: ' + (error.message || 'فشل التأكيد'), 'error');
+      const session = getCurrentSession();
+      if (!session) {
+        showNotification('يجب تسجيل الدخول أولاً', 'error');
+        return;
+      }
+      const tenantId = await window.SlamtakStock.resolveTenantId(client, { tenantId: session.tenant_id });
+      if (!tenantId) {
+        showNotification('تعذر تحديد الحساب (tenant_id) — أعد تسجيل الدخول', 'error');
         return;
       }
 
-      showNotification('تم تأكيد إصدار الاستلام', 'success');
+      // قراءة الإيصال وبنوده: الحركات تُطبَّق مرة واحدة عند الإصدار فقط.
+      const grRes = await client
+        .from('goods_receipts')
+        .select('id,status,warehouse_id,supplier_id,items:goods_receipt_items(id,medicine_id,batch_id,qty,unit_cost)')
+        .eq('id', grId)
+        .single();
+      if (grRes.error || !grRes.data) {
+        showNotification('خطأ: ' + ((grRes.error && grRes.error.message) || 'إيصال الاستلام غير موجود'), 'error');
+        return;
+      }
+      const gr = grRes.data;
+      const grItems = gr.items || [];
+      if (!grItems.length) {
+        showNotification('لا يمكن إصدار إيصال بلا أصناف', 'error');
+        return;
+      }
+
+      const problems = [];
+      if (gr.status !== 'posted') {
+        const now = new Date().toISOString();
+        for (const line of grItems) {
+          const moved = await window.SlamtakStock.applyIn(client, {
+            tenantId: tenantId,
+            medicineId: line.medicine_id,
+            batchId: line.batch_id,
+            warehouseId: gr.warehouse_id,
+            supplierId: gr.supplier_id,
+            quantity: line.qty,
+            unitCost: line.unit_cost,
+            sourceType: 'goods_receipt',
+            sourceId: grId,
+            createdBy: session.id,
+            now: now,
+          });
+          if (moved.error) problems.push('فشل تحديث رصيد الصنف: ' + (moved.error.message || 'خطأ غير معروف'));
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const postedRes = await client
+        .from('goods_receipts')
+        .update({
+          status: 'posted',
+          received_at: nowIso,
+          posted_at: nowIso,
+          posted_by: session.id,
+        })
+        .eq('id', grId);
+
+      if (postedRes.error) {
+        console.error('Error:', postedRes.error);
+        showNotification('خطأ: ' + (postedRes.error.message || 'فشل التأكيد'), 'error');
+        return;
+      }
+
+      if (problems.length) {
+        showNotification('أُصدر الإيصال مع ملاحظات: ' + problems.join(' · '), 'warning');
+      } else {
+        showNotification('تم تأكيد إصدار الاستلام', 'success');
+      }
       navigate('/purchases/orders/' + currentPOId);
     } catch (e) {
       console.error('Error:', e);
@@ -892,14 +1010,7 @@
       // نفس استعلام viewGrReceipt كي لا نفترض أعمدة أو علاقات غير موجودة في القاعدة.
       const res = await client
         .from('goods_receipts')
-        .select(`
-          *,
-          items:goods_receipt_items(
-            *,
-            product:products(id,name,name_ar,scientific_name,barcode,sku,dosage_form,strength,unit_of_measure),
-            purchase_order:purchase_orders(id,order_number)
-          )
-        `)
+        .select(RECEIPT_SELECT)
         .eq('id', grId)
         .single();
 
@@ -908,7 +1019,7 @@
         fail('خطأ: ' + (res.error.message || 'فشل الجلب'));
         return;
       }
-      gr = res.data;
+      gr = normalizeReceipt(res.data);
     } catch (e) {
       console.error('Error:', e);
       fail('خطأ في الاتصال');

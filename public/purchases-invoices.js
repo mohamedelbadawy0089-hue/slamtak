@@ -53,10 +53,7 @@
     try {
       const res = await client
         .from('purchase_orders')
-        .select(`
-          *,
-          supplier:suppliers(id,name,code,phone,email)
-        `)
+        .select('*,supplier:suppliers(id,name,code,phone,email)')
         .order('created_at', { ascending: false })
         .limit(200);
 
@@ -415,9 +412,10 @@
         }
         receivedQty = window.SlamtakReceipts.accumulateReceived(grRes.data, po.items);
       } else {
+        // المخطط 20261108: الكمية الأساسية qty والكمية المُدخلة qty_entered.
         const grRes = await client
           .from('goods_receipts')
-          .select('id,status,items:goods_receipt_items(purchase_order_item_id,quantity)')
+          .select('id,status,items:goods_receipt_items(purchase_order_item_id,unit_id,qty,qty_entered)')
           .eq('purchase_order_id', invId);
 
         if (grRes.error) {
@@ -426,9 +424,14 @@
         }
         receipts = grRes.data || [];
         receipts.forEach(function(receipt) {
+          if (receipt.status !== 'posted') return;
           (receipt.items || []).forEach(function(row) {
             const key = row.purchase_order_item_id;
-            receivedQty[key] = (receivedQty[key] || 0) + (Number(row.quantity) || 0);
+            if (!key) return;
+            const poItem = (po.items || []).find(function(it) { return it.id === key; });
+            const sameUnit = poItem && poItem.unit_id && row.unit_id === poItem.unit_id;
+            const qty = Number(sameUnit ? row.qty_entered : row.qty) || 0;
+            if (qty > 0) receivedQty[key] = (receivedQty[key] || 0) + qty;
           });
         });
       }
@@ -478,6 +481,28 @@
         }
       }
 
+      // المسار الاحتياطي على مخطط 20261108 أيضًا: goods_receipts
+      // (tenant_id, doc_number, supplier_id) و goods_receipt_items
+      // (receipt_id, medicine_id, batch_id, qty, unit_cost)، والرصيد يتحرك
+      // بحركة receipt في stock_movements عبر SlamtakStock.
+      const tenantId = await window.SlamtakStock.resolveTenantId(client, { tenantId: session.tenant_id });
+      if (!tenantId) {
+        showNotification('تعذر تحديد الحساب (tenant_id) — أعد تسجيل الدخول', 'error');
+        return;
+      }
+
+      for (const row of pending) {
+        const it = row.item;
+        if (!it.medicine_id) {
+          showNotification('الصنف في الفاتورة بلا medicine_id — لا يمكن استلامه', 'error');
+          return;
+        }
+        if (!it.batch_number || !it.expiry_date) {
+          showNotification('لا استلام بلا رقم تشغيلة وتاريخ انتهاء — أكملهما في أمر الشراء أولًا', 'error');
+          return;
+        }
+      }
+
       // أعِد استخدام إيصال مسودة قائم بدل تكديس إيصالات، وإلا أنشئ واحدًا.
       const draft = receipts.find(function(receipt) { return receipt.status === 'draft'; });
       let receiptId = draft && draft.id;
@@ -486,12 +511,14 @@
         const created = await client
           .from('goods_receipts')
           .insert({
-            id: crypto.randomUUID ? crypto.randomUUID() : 'GR-' + Date.now().toString(36),
+            id: window.SlamtakStock.newId('GR'),
+            tenant_id: tenantId,
+            doc_number: 'GR-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(),
             purchase_order_id: invId,
+            supplier_id: po.supplier_id,
             warehouse_id: warehouseId,
-            created_by: session.id,
-            created_at: new Date().toISOString(),
             status: 'draft',
+            created_by: session.id,
           })
           .select('id')
           .single();
@@ -504,18 +531,53 @@
       }
 
       const now = new Date().toISOString();
-      const rows = pending.map(function(row, index) {
-        return {
-          id: crypto.randomUUID ? crypto.randomUUID() : 'GRI-' + Date.now().toString(36) + '-' + index,
-          goods_receipt_id: receiptId,
-          purchase_order_item_id: row.item.id,
-          product_id: row.item.product_id,
-          quantity: row.remaining,
-          unit_price: row.item.unit_price,
-          discount_percent: row.item.discount_percent || 0,
-          created_at: now,
-        };
-      });
+      const rows = [];
+      let failed = null;
+
+      for (let index = 0; index < pending.length; index++) {
+        const item = pending[index].item;
+        const qtyEntered = Number(pending[index].remaining);
+        const unit = await window.SlamtakStock.resolveUnit(client, item.medicine_id, item.unit_id);
+        if (unit.error) { failed = unit.error; break; }
+
+        const qtyBase = Math.round(qtyEntered * unit.factor * 1000) / 1000;
+        if (!(qtyBase > 0)) { failed = new Error('كمية الاستلام تصبح صفرًا بعد التحويل للوحدة الأساسية'); break; }
+
+        const unitCostEntered = Math.round((Number(item.unit_price) || 0) * (1 - (Number(item.discount_percent) || 0) / 100) * 10000) / 10000;
+        const unitCostBase = Math.round((qtyEntered * unitCostEntered) / qtyBase * 10000) / 10000;
+
+        const batch = await window.SlamtakStock.ensureBatch(client, {
+          tenantId: tenantId,
+          medicineId: item.medicine_id,
+          batchNo: item.batch_number,
+          expiryDate: item.expiry_date,
+          supplierId: po.supplier_id,
+        });
+        if (batch.error) { failed = batch.error; break; }
+
+        rows.push({
+          id: window.SlamtakStock.newId('GRI'),
+          tenant_id: tenantId,
+          receipt_id: receiptId,
+          purchase_order_item_id: item.id,
+          medicine_id: item.medicine_id,
+          batch_id: batch.id,
+          unit_id: unit.unitId,
+          qty: qtyBase,
+          qty_entered: qtyEntered,
+          unit_cost: unitCostBase,
+          unit_cost_entered: unitCostEntered,
+        });
+      }
+
+      if (failed) {
+        if (!draft) {
+          const cleanup = await client.from('goods_receipts').delete().eq('id', receiptId);
+          if (cleanup.error) console.error('cleanup empty receipt failed:', cleanup.error);
+        }
+        showNotification('خطأ: ' + (failed.message || 'فشل تجهيز أصناف الاستلام'), 'error');
+        return;
+      }
 
       const inserted = await client.from('goods_receipt_items').insert(rows);
       if (inserted.error) {
@@ -530,28 +592,28 @@
 
       const problems = [];
 
-      // المخزون في هذا المخطط الحيّ هو inventory (رصيد لكل منتج/مستودع) و inventory_movements (سجل الحركات)،
-      // وهو ما تستخدمه p_receive_purchase_order. جداول stock_batches
-      // و stock_movements في الهجرات تحتاج location_id و batch_id غير الموجودين في بيانات الفاتورة.
-      for (const row of pending) {
+      // الرصيد لا يُكتب هنا: حركة stock_movements يطبّقها الـtrigger على stock_batches.
+      for (const row of rows) {
         const moved = await window.SlamtakStock.applyIn(client, {
-          productId: row.item.product_id,
+          tenantId: tenantId,
+          medicineId: row.medicine_id,
+          batchId: row.batch_id,
           warehouseId: warehouseId,
-          quantity: row.remaining,
-          unitOfMeasure: (row.item.product && row.item.product.unit_of_measure) || 'piece',
+          supplierId: po.supplier_id,
+          quantity: row.qty,
+          unitCost: row.unit_cost,
+          sourceType: 'goods_receipt',
           sourceId: receiptId,
-          referenceNumber: receiptId,
           createdBy: session.id,
           now: now,
         });
         if (moved.error) problems.push('فشل تحديث رصيد الصنف: ' + (moved.error.message || 'خطأ غير معروف'));
       }
 
-      // الإيصال لا يبقى draft: الإصدار هو ما يعتمده المستند، وأمر الشراء يصبح received
-      // لأن الاستلام يغطّي كل الباقي. فشل أي خطوة يُبلّغ عنه صراحةً بدل ادّعاء نجاح كامل.
+      // الإيصال لا يبقى draft: الإصدار يحتاج received_at وposted_at (قيد ck_goods_receipts_posted_audit).
       const posted = await client
         .from('goods_receipts')
-        .update({ status: 'posted', updated_at: now })
+        .update({ status: 'posted', received_at: now, posted_at: now, posted_by: session.id })
         .eq('id', receiptId);
 
       const updated = await client
