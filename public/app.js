@@ -4164,7 +4164,7 @@ async function loadTeamSection(body, client) {
     const isSelf = !!(__permCtx && __permCtx.user_id === m.user_id);
     const active = m.is_active !== false;
     const login = m.username ? ("@" + m.username) : (m.email || "—");
-    const effectiveBtn = `<button class="btn secondary" type="button" onclick="rbacUnavailable('effective')">🔐 الصلاحيات</button>`;
+    const effectiveBtn = `<button class="btn secondary" type="button" data-team-effective="${esc(m.user_id)}">🔐 الصلاحيات</button>`;
     const actions = (canEdit && !isSelf)
       ? `<button class="btn" type="button" data-team-edit="${esc(m.user_id)}">تعديل</button>
          ${effectiveBtn}
@@ -4271,6 +4271,14 @@ async function loadTeamSection(body, client) {
     });
   });
 
+  body.querySelectorAll("[data-team-effective]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const uid = btn.getAttribute("data-team-effective");
+      if (typeof window.rbacShowEffective === "function") window.rbacShowEffective(uid);
+      else rbacUnavailable("effective");
+    });
+  });
+
   body.querySelectorAll("[data-team-remove]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const uid = btn.getAttribute("data-team-remove");
@@ -4294,7 +4302,7 @@ async function loadTeamSection(body, client) {
         : "سيستعيد وضعه السابق (دوره وصلاحياته كما كانت).";
       if (!confirm(verb + " هذا الموظف؟ " + note)) return;
       btn.disabled = true;
-      const res = await client.rpc("team_set_member_status", { p_user_id: uid, p_active: !active });
+      const res = await client.rpc("rbac_member_set_active", { p_warehouse: warehouseId, p_user_id: uid, p_active: !active });
       teamState.flash = (res && res.error)
         ? ("تعذر " + verb + " العضو: " + res.error.message)
         : ("تم " + verb + " العضو.");
