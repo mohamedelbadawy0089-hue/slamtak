@@ -1008,6 +1008,85 @@ async function renderPlatformAdmin(appEl, session){
   }
 }
 
+// عناوين أقسام الوحدات — على مستوى الملف لأن loadSectionData تستخدمها أيضًا.
+const titles = {
+  "/inventory": "المخزون",
+  "/receiving": "الاستلام",
+  "/sales": "المبيعات",
+  "/sales/quotes": "عروض الأسعار",
+  "/sales/invoices": "فواتير المبيعات",
+  "/sales/returns": "مرتجعات المبيعات",
+  "/sales/payments": "مدفوعات المبيعات",
+  "/purchases": "المشتريات",
+  "/purchases/invoices": "فواتير المشتريات",
+  "/purchases/orders": "أوامر الشراء",
+  "/purchases/receiving": "استلام المشتريات",
+  "/purchases/new": "فاتورة شراء جديدة",
+  "/purchases/returns": "مرتجعات الموردين",
+  "/purchases/payments": "مدفوعات المشتريات",
+  "/purchases/suppliers": "الموردون",
+  "/purchases/approvals": "اعتمادات المشتريات",
+  "/financial": "المالية",
+  "/reports": "التقارير والتحليلات",
+  "/delivery": "إدارة التوصيل والتوزيع",
+  "/delivery/orders": "طلبات التوصيل",
+  "/delivery/routes": "مسارات التوزيع والخريطة",
+  "/delivery/drivers": "السائقون",
+  "/delivery/vehicles": "المركبات",
+  "/delivery/proofs": "إثباتات التسليم",
+  "/delivery/returns": "مرتجعات ومشاكل التوصيل",
+  "/delivery/reports": "تقارير التوصيل",
+  "/delivery/settings": "إعدادات التوصيل",
+  "/delivery/driver-app": "تطبيق السائق",
+  "/customer-service": "خدمة العملاء والشكاوى",
+  "/customer-service/tickets": "تذاكر خدمة العملاء",
+  "/customer-service/complaints": "الشكاوى والبلاغات",
+  "/customer-service/returns": "مرتجعات الصيدليات",
+  "/customer-service/tracking": "متابعة الطلبات لحظية",
+  "/customer-service/messages": "مركز التواصل الموحد",
+  "/customer-service/dashboard": "لوحة تحكم خدمة العملاء",
+  "/customer-service/pharmacies": "ملفات الصيدليات",
+  "/automation": "نظام الأتمتة",
+  "/automation/dashboard": "لوحة تحكم الأتمتة",
+  "/automation/rules": "قواعد الأتمتة",
+  "/automation/reorder": "إعادة الطلب التلقائي",
+  "/automation/alerts": "التنبيهات المجدولة",
+  "/automation/executions": "سجل التنفيذ",
+  "/pricing": "نظام الأسعار والعروض",
+  "/pricing/price-lists": "قوائم الأسعار",
+  "/pricing/promotions": "العروض والحملات",
+  "/pricing/discounts": "الخصومات",
+  "/pricing/segments": "شرائح العملاء",
+  "/pricing/approvals": "موافقات الخصومات",
+  "/pricing/reports": "تقارير الأسعار والعروض",
+  "/hr": "الموارد البشرية",
+  "/hr/dashboard": "لوحة تحكم الموارد البشرية",
+  "/hr/employees": "إدارة الموظفين",
+  "/hr/employees/new": "إضافة موظف جديد",
+  "/hr/departments": "الأقسام والمسميات الوظيفية",
+  "/hr/attendance": "الحضور والانصراف",
+  "/hr/leaves": "الإجازات والأذونات",
+  "/hr/payroll": "الرواتب وقسائم الراتب",
+  "/hr/recruitment": "التوظيف والمرشحون",
+  "/hr/performance": "تقييم الأداء",
+  "/hr/assets": "العهد والأجهزة",
+  "/hr/settings": "إعدادات الموارد البشرية",
+  "/team": "إدارة الموظفين والصلاحيات",
+  "/team/new": "إضافة موظف باسم مستخدم",
+  "/team/roles": "الأدوار وصلاحيات النظام",
+  "/team/audit": "سجل المراجعة",
+  "/register/store": "إنشاء مخزن مستقل",
+  "/admin": "لوحة التحكم الإدارية",
+  "/admin/warehouses": "إدارة المخازن",
+  "/admin/tenants": "إدارة المستأجرين",
+  "/admin/subscriptions": "إدارة الاشتراكات",
+  "/admin/audit": "سجل المراجعة",
+  "/ai": "الذكاء الاصطناعي للمخزون",
+  "/ai/predictions": "التنبؤات",
+  "/ai/alerts": "التنبيهات",
+  "/ai/models": "النماذج"
+};
+
 // Renders the view for a route whose URL is already correct (no history changes).
 // This breaks the pushState -> render -> navigate infinite recursion.
 function renderRouteView(routePath, session) {
@@ -1105,83 +1184,6 @@ function renderRouteView(routePath, session) {
   }
 
   // Module data views: live queries against Supabase PostgreSQL (RLS applies).
-  const titles = {
-    "/inventory": "المخزون",
-    "/receiving": "الاستلام",
-    "/sales": "المبيعات",
-    "/sales/quotes": "عروض الأسعار",
-    "/sales/invoices": "فواتير المبيعات",
-    "/sales/returns": "مرتجعات المبيعات",
-    "/sales/payments": "مدفوعات المبيعات",
-    "/purchases": "المشتريات",
-    "/purchases/invoices": "فواتير المشتريات",
-    "/purchases/orders": "أوامر الشراء",
-    "/purchases/receiving": "استلام المشتريات",
-    "/purchases/new": "فاتورة شراء جديدة",
-    "/purchases/returns": "مرتجعات الموردين",
-    "/purchases/payments": "مدفوعات المشتريات",
-    "/purchases/suppliers": "الموردون",
-    "/purchases/approvals": "اعتمادات المشتريات",
-    "/financial": "المالية",
-    "/reports": "التقارير والتحليلات",
-    "/delivery": "إدارة التوصيل والتوزيع",
-    "/delivery/orders": "طلبات التوصيل",
-    "/delivery/routes": "مسارات التوزيع والخريطة",
-    "/delivery/drivers": "السائقون",
-    "/delivery/vehicles": "المركبات",
-    "/delivery/proofs": "إثباتات التسليم",
-    "/delivery/returns": "مرتجعات ومشاكل التوصيل",
-    "/delivery/reports": "تقارير التوصيل",
-    "/delivery/settings": "إعدادات التوصيل",
-    "/delivery/driver-app": "تطبيق السائق",
-    "/customer-service": "خدمة العملاء والشكاوى",
-    "/customer-service/tickets": "تذاكر خدمة العملاء",
-    "/customer-service/complaints": "الشكاوى والبلاغات",
-    "/customer-service/returns": "مرتجعات الصيدليات",
-    "/customer-service/tracking": "متابعة الطلبات لحظية",
-    "/customer-service/messages": "مركز التواصل الموحد",
-    "/customer-service/dashboard": "لوحة تحكم خدمة العملاء",
-    "/customer-service/pharmacies": "ملفات الصيدليات",
-    "/automation": "نظام الأتمتة",
-    "/automation/dashboard": "لوحة تحكم الأتمتة",
-    "/automation/rules": "قواعد الأتمتة",
-    "/automation/reorder": "إعادة الطلب التلقائي",
-    "/automation/alerts": "التنبيهات المجدولة",
-    "/automation/executions": "سجل التنفيذ",
-    "/pricing": "نظام الأسعار والعروض",
-    "/pricing/price-lists": "قوائم الأسعار",
-    "/pricing/promotions": "العروض والحملات",
-    "/pricing/discounts": "الخصومات",
-    "/pricing/segments": "شرائح العملاء",
-    "/pricing/approvals": "موافقات الخصومات",
-    "/pricing/reports": "تقارير الأسعار والعروض",
-    "/hr": "الموارد البشرية",
-    "/hr/dashboard": "لوحة تحكم الموارد البشرية",
-    "/hr/employees": "إدارة الموظفين",
-    "/hr/employees/new": "إضافة موظف جديد",
-    "/hr/departments": "الأقسام والمسميات الوظيفية",
-    "/hr/attendance": "الحضور والانصراف",
-    "/hr/leaves": "الإجازات والأذونات",
-    "/hr/payroll": "الرواتب وقسائم الراتب",
-    "/hr/recruitment": "التوظيف والمرشحون",
-    "/hr/performance": "تقييم الأداء",
-    "/hr/assets": "العهد والأجهزة",
-    "/hr/settings": "إعدادات الموارد البشرية",
-    "/team": "إدارة الموظفين والصلاحيات",
-    "/team/new": "إضافة موظف باسم مستخدم",
-    "/team/roles": "الأدوار وصلاحيات النظام",
-    "/team/audit": "سجل المراجعة",
-    "/register/store": "إنشاء مخزن مستقل",
-    "/admin": "لوحة التحكم الإدارية",
-    "/admin/warehouses": "إدارة المخازن",
-    "/admin/tenants": "إدارة المستأجرين",
-    "/admin/subscriptions": "إدارة الاشتراكات",
-    "/admin/audit": "سجل المراجعة",
-    "/ai": "الذكاء الاصطناعي للمخزون",
-    "/ai/predictions": "التنبؤات",
-    "/ai/alerts": "التنبيهات",
-    "/ai/models": "النماذج"
-  };
   const sectionTitle = titles[routePath] || routePath;
   // شريط أقسام المبيعات يُرسم فوراً (بدون انتظار قاعدة البيانات)
   const salesSections = routePath === "/sales" ? `
@@ -1860,10 +1862,14 @@ async function loadSectionData(routePath, title) {
         try {
           // أعمدة 0012 الفعلية: الموظف على مستوى الحساب لا المخزن، وبلا
           // employee_number/departments/job_titles (لا جداول لها في هذا المخطط).
-          const empRes = await client.from("employees")
-            .select("id,full_name,job_title,phone,hired_on,is_active,created_at")
-            .order("full_name").limit(200).catch(() => ({ data: [] }));
-          const employees = empRes.data || [];
+          // استعلام Supabase مرشّح (thenable) بلا .catch؛ نلتقط الفشل بـtry/catch.
+          let employees = [];
+          try {
+            const empRes = await client.from("employees")
+              .select("id,full_name,job_title,phone,hired_on,is_active,created_at")
+              .order("full_name").limit(200);
+            if (empRes && !empRes.error) employees = empRes.data || [];
+          } catch (_) { employees = []; }
           body.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
               <h3>👥 إدارة الموظفين</h3>
