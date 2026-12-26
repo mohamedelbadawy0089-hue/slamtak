@@ -338,7 +338,7 @@
           <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
             <a class="btn" href="/purchases/orders/${po.id}/edit">✏️ تعديل</a>
             <button class="btn" onclick="navigate('/purchases/orders/${po.id}/receive')" style="display:${canReceive ? 'inline-block' : 'none'};">📥 استلام بضائع</button>
-            <a class="btn" href="/purchases">🔙に戻る</a>
+            <a class="btn" href="/purchases">🔙 رجوع</a>
             <a class="btn" href="/purchases/orders/${po.id}">📋 عرض</a>
           </div>
         </div>
@@ -887,7 +887,7 @@
         return;
       }
       showNotification('تم إغلاق الاستلام', 'success');
-      navigate('/purchases/orders/' + currentPOId);
+      await loadPurchaseOrder(currentPOId);
       return;
     }
 
@@ -960,12 +960,21 @@
         return;
       }
 
+      const markedRes = await client
+        .from('purchase_orders')
+        .update({ status: 'received', updated_at: nowIso })
+        .eq('id', currentPOId);
+      if (markedRes.error) {
+        console.error('Error updating purchase order status:', markedRes.error);
+        problems.push('فشل تحديث حالة أمر الشراء: ' + (markedRes.error.message || 'خطأ غير معروف'));
+      }
+
       if (problems.length) {
         showNotification('أُصدر الإيصال مع ملاحظات: ' + problems.join(' · '), 'warning');
       } else {
         showNotification('تم تأكيد إصدار الاستلام', 'success');
       }
-      navigate('/purchases/orders/' + currentPOId);
+      await loadPurchaseOrder(currentPOId);
     } catch (e) {
       console.error('Error:', e);
       showNotification('خطأ: ' + (e.message || 'فشل العملية'), 'error');
