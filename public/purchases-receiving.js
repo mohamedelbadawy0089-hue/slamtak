@@ -163,6 +163,7 @@
       .select('id,doc_number,status,received_at,items:goods_receipt_items(purchase_order_item_id,unit_id,qty,qty_entered)')
       .eq('purchase_order_id', poId)
       .eq('status', 'posted')
+      .order('received_at', { ascending: false })
       .limit(200);
 
     if (res.error) {
@@ -170,6 +171,9 @@
       showNotification('تعذر قراءة الكميات المستلمة: ' + (res.error.message || 'سبب غير معروف'), 'error');
       return;
     }
+
+    // القائمة تُعرض من الإيصالات نفسها، لا من مصفوفة فارغة.
+    receivedItems = res.data || [];
 
     const totals = window.SlamtakReceipts && window.SlamtakReceipts.accumulateReceived
       ? window.SlamtakReceipts.accumulateReceived(res.data, items)
