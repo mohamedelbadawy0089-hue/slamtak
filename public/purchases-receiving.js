@@ -706,26 +706,43 @@
   };
 
   // سطر واحد: PostgREST يرفض الأسطر الجديدة داخل select.
-  const RECEIPT_SELECT = '*,purchase_order:purchase_orders(id,order_number),items:goods_receipt_items(id,qty,qty_entered,unit_cost,unit_id,medicine_id,purchase_order_item_id,medicine:medicines(id,sku,trade_name_ar,trade_name_en),batch:batches(batch_no,expiry_date))';
+  const RECEIPT_SELECT = '*,purchase_order:purchase_orders(id,order_number),items:goods_receipt_items(id,qty,qty_entered,unit_cost,unit_cost_entered,unit_id,medicine_id,purchase_order_item_id,medicine:medicines(id,sku,trade_name_ar,trade_name_en),batch:batches(batch_no,expiry_date))';
+
+  // goods_receipt_items.unit_id بلا علاقة FK بـ units، فلا يصلح تضمينه في select؛
+  // تُقرأ أسماء الوحدات باستعلام ثانٍ وتُمرَّر إلى normalizeReceipt.
+  async function fetchUnitNames(client, items) {
+    const ids = Array.from(new Set((items || []).map(function (it) { return it.unit_id; }).filter(Boolean)));
+    const map = {};
+    if (!ids.length) return map;
+    const res = await client.from('units').select('id,name').in('id', ids);
+    if (res && res.data) res.data.forEach(function (u) { map[u.id] = u.name; });
+    return map;
+  }
 
   // الشاشة بُنيت على أعمدة النظام القديم (quantity/unit_price/created_at/product)؛
   // نحوّل صفوف 20261108 إلى الشكل نفسه بدل تكرار قوالب العرض.
-  function normalizeReceipt(gr) {
+  // الكمية والسعر بالوحدة المُدخلة (qty_entered/unit_cost_entered) عند توفرها،
+  // وإلا نرجع إلى الكمية الأساسية (qty/unit_cost).
+  function normalizeReceipt(gr, unitNames) {
+    const names = unitNames || {};
     return Object.assign({}, gr, {
       created_at: gr.received_at || gr.posted_at || new Date().toISOString(),
       items: (gr.items || []).map(function (it) {
         const med = it.medicine || {};
-        const batch = it.batch || {};
+        const hasEntered = it.qty_entered != null;
+        const quantity = Number(hasEntered ? it.qty_entered : it.qty) || 0;
+        const unitPrice = Number(it.unit_cost_entered != null ? it.unit_cost_entered : it.unit_cost) || 0;
+        const unitName = (it.unit && it.unit.name) || (it.unit_id && names[it.unit_id]) || '';
         return Object.assign({}, it, {
-          quantity: Number(it.qty) || 0,
-          unit_price: Number(it.unit_cost) || 0,
+          quantity: quantity,
+          unit_price: unitPrice,
           discount_percent: 0,
           product: {
             name_ar: med.trade_name_ar,
             name: med.trade_name_en || med.trade_name_ar,
             barcode: null,
             sku: med.sku,
-            unit_of_measure: batch.batch_no ? ('تشغيلة ' + batch.batch_no) : '',
+            unit_of_measure: unitName,
           },
         });
       }),
@@ -763,7 +780,8 @@
         return;
       }
 
-      renderGRReceiptView(normalizeReceipt(res.data));
+      const unitNames = await fetchUnitNames(client, res.data.items);
+      renderGRReceiptView(normalizeReceipt(res.data, unitNames));
     } catch (e) {
       console.error('Error:', e);
       showNotification('خطأ: ' + (e.message || 'فشل الجلب'), 'error');
@@ -1032,7 +1050,8 @@
         fail('خطأ: ' + (res.error.message || 'فشل الجلب'));
         return;
       }
-      gr = normalizeReceipt(res.data);
+      const unitNames = await fetchUnitNames(client, res.data.items);
+      gr = normalizeReceipt(res.data, unitNames);
     } catch (e) {
       console.error('Error:', e);
       fail('خطأ في الاتصال');
