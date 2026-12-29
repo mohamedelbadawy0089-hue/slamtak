@@ -463,7 +463,7 @@
               </tbody>
               <tfoot style="background:#f8f9fa;border-top:2px solid #ddd;">
                 <tr>
-                  <td colspan="10" style="padding:0.5rem;font-weight:bold;text-align:right;">الم totals:</td>
+                  <td colspan="10" style="padding:0.5rem;font-weight:bold;text-align:right;">الإجمالي:</td>
                   <td style="padding:0.5rem;font-weight:bold;text-align:right;color:#dc2626;">${getOrderTotal().toFixed(2)} جنيه</td>
                   <td style="padding:0.5rem;font-weight:bold;text-align:right;color:#16a34a;">${getReceivedTotal().toFixed(2)} جنيه</td>
                   <td colspan="2"></td>
@@ -874,7 +874,7 @@
             </tbody>
             <tfoot style="border-top:2px solid #38bdf8;">
               <tr>
-                <td colspan="4" style="padding:0.5rem;font-weight:bold;text-align:right;">الم totals:</td>
+                <td colspan="4" style="padding:0.5rem;font-weight:bold;text-align:right;">الإجمالي:</td>
                 <td style="padding:0.5rem;font-weight:bold;text-align:right;color:#16a34a;font-size:1rem;">${formatCurrency(totalAmount)} جنيه</td>
               </tr>
             </tfoot>
@@ -882,7 +882,7 @@
         </div>
 
         <div style="margin-bottom:1rem;">
-          <button class="btn success" onclick="postGrReceipt()" style="margin-right:0.5rem;">✅ تأكيد الإصدار (Post)</button>
+          ${gr.status !== 'posted' ? '<button class="btn success" onclick="postGrReceipt()" style="margin-right:0.5rem;">✅ تأكيد الإصدار (Post)</button>' : ''}
           <button class="btn" onclick="navigate('/purchases/orders/${po.id}')">🔙 رجوع</button>
         </div>
       </div>
