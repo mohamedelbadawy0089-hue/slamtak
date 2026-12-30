@@ -1471,6 +1471,111 @@ async function loadSectionData(routePath, title) {
       return;
     }
 
+    if (routePath === "/sales/invoices") {
+      // المخطط الفعلي: sales_invoices + sales_invoice_items + customers.
+      // كان المسار يعرض «قيد الإعداد» رغم وجود الجداول.
+      const tenantId = await getTenantId();
+      const fmtMoney = (v) => Number(v || 0).toLocaleString("ar-EG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const fmtDate = (v) => (v ? new Date(v).toLocaleDateString("ar-EG") : "—");
+      const renderList = async () => {
+        const invRes = await client.from("sales_invoices")
+          .select("id,doc_number,status,subtotal,discount_total,vat_total,total,created_at,customer:customers(name,phone)")
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: false })
+          .limit(100);
+        if (invRes.error) throw new Error(invRes.error.message);
+        const invoices = invRes.data || [];
+        const sum = invoices.reduce((s, i) => s + Number(i.total || 0), 0);
+        body.innerHTML = `
+          <div class="card" style="margin-bottom:1rem;text-align:right;">
+            <h3>🧾 فواتير البيع</h3>
+            <p class="muted" style="margin:0;font-size:0.9rem;">عدد الفواتير: ${invoices.length} — الإجمالي: ${fmtMoney(sum)} جنيه</p>
+          </div>
+          ${invoices.length ? `
+            <div style="overflow-x:auto;">
+              <table style="width:100%;border-collapse:collapse;min-width:640px;">
+                <thead><tr style="border-bottom:2px solid #ddd;text-align:right;">
+                  <th style="padding:0.5rem;">رقم الفاتورة</th>
+                  <th style="padding:0.5rem;">العميل</th>
+                  <th style="padding:0.5rem;">الحالة</th>
+                  <th style="padding:0.5rem;">الإجمالي</th>
+                  <th style="padding:0.5rem;">التاريخ</th>
+                  <th style="padding:0.5rem;"></th>
+                </tr></thead>
+                <tbody>
+                  ${invoices.map((inv) => `
+                  <tr style="border-bottom:1px solid #eee;">
+                    <td style="padding:0.5rem;">${esc(inv.doc_number || String(inv.id).slice(0, 8))}</td>
+                    <td style="padding:0.5rem;">${esc((inv.customer && inv.customer.name) || "—")}</td>
+                    <td style="padding:0.5rem;"><span style="padding:0.25rem 0.5rem;background:#f3f4f6;border-radius:4px;">${esc(STATUS_LABELS[inv.status] || inv.status || "—")}</span></td>
+                    <td style="padding:0.5rem;">${fmtMoney(inv.total)}</td>
+                    <td style="padding:0.5rem;">${esc(fmtDate(inv.created_at))}</td>
+                    <td style="padding:0.5rem;"><button class="btn" type="button" data-invoice-view="${esc(inv.id)}">عرض</button></td>
+                  </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>` : sectionEmptyHtml("لا توجد فواتير بيع بعد.")}`;
+        body.querySelectorAll("[data-invoice-view]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const inv = invoices.find((x) => x.id === btn.getAttribute("data-invoice-view"));
+            if (inv) renderDetail(inv).catch((e) => { body.innerHTML = sectionErrorHtml("تعذر تحميل الفاتورة: " + ((e && e.message) || e)); });
+          });
+        });
+      };
+      const renderDetail = async (inv) => {
+        const itemsRes = await client.from("sales_invoice_items")
+          .select("id,qty,unit_price,discount,vat_amount,line_total,medicine:medicines(trade_name_ar,sku),unit:units(name)")
+          .eq("tenant_id", tenantId)
+          .eq("invoice_id", inv.id);
+        if (itemsRes.error) throw new Error(itemsRes.error.message);
+        const items = itemsRes.data || [];
+        body.innerHTML = `
+          <div class="card" style="margin-bottom:1rem;text-align:right;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <h3 style="margin:0;">🧾 فاتورة ${esc(inv.doc_number || String(inv.id).slice(0, 8))}</h3>
+              <button class="btn" type="button" data-invoice-back>← رجوع للقائمة</button>
+            </div>
+            <p class="muted" style="margin:0.5rem 0 0;font-size:0.9rem;">
+              العميل: ${esc((inv.customer && inv.customer.name) || "—")}
+              — الحالة: ${esc(STATUS_LABELS[inv.status] || inv.status || "—")}
+              — التاريخ: ${esc(fmtDate(inv.created_at))}
+            </p>
+            <p style="margin:0.5rem 0 0;font-size:0.9rem;">
+              المجموع الفرعي: ${fmtMoney(inv.subtotal)} — الخصم: ${fmtMoney(inv.discount_total)} — الضريبة: ${fmtMoney(inv.vat_total)} — <strong>الإجمالي: ${fmtMoney(inv.total)} جنيه</strong>
+            </p>
+          </div>
+          ${items.length ? `
+            <div style="overflow-x:auto;">
+              <table style="width:100%;border-collapse:collapse;min-width:600px;">
+                <thead><tr style="border-bottom:2px solid #ddd;text-align:right;">
+                  <th style="padding:0.5rem;">الصنف</th>
+                  <th style="padding:0.5rem;">الوحدة</th>
+                  <th style="padding:0.5rem;">الكمية</th>
+                  <th style="padding:0.5rem;">سعر الوحدة</th>
+                  <th style="padding:0.5rem;">الخصم</th>
+                  <th style="padding:0.5rem;">الإجمالي</th>
+                </tr></thead>
+                <tbody>
+                  ${items.map((it) => `
+                  <tr style="border-bottom:1px solid #eee;">
+                    <td style="padding:0.5rem;">${esc((it.medicine && (it.medicine.trade_name_ar || it.medicine.sku)) || "—")}</td>
+                    <td style="padding:0.5rem;">${esc((it.unit && it.unit.name) || "—")}</td>
+                    <td style="padding:0.5rem;">${esc(it.qty)}</td>
+                    <td style="padding:0.5rem;">${fmtMoney(it.unit_price)}</td>
+                    <td style="padding:0.5rem;">${fmtMoney(it.discount)}</td>
+                    <td style="padding:0.5rem;">${fmtMoney(it.line_total)}</td>
+                  </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>` : sectionEmptyHtml("لا توجد بنود لهذه الفاتورة.")}`;
+        const back = body.querySelector("[data-invoice-back]");
+        if (back) back.addEventListener("click", () => { renderList().catch((e) => { body.innerHTML = sectionErrorHtml("تعذر تحميل الفواتير: " + ((e && e.message) || e)); }); });
+      };
+      try { await renderList(); }
+      catch (e) { body.innerHTML = sectionErrorHtml("تعذر تحميل الفواتير: " + ((e && e.message) || e)); }
+      return;
+    }
+
     // أقسام المبيعات الفرعية: شاشات قيد الإعداد تُعرض كرسالة واضحة
     // (روابطها موجودة في صفحة المبيعات، ولا يبقى التحميل معلّقاً إلى الأبد)
     if (routePath.indexOf("/sales/") === 0) {
