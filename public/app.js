@@ -218,6 +218,7 @@ const STATUS_LABELS = {
   cancelled: "ملغي",
   // حالات المشتريات
   draft: "مسودة",
+  posted: "مُرحَّل",
   pending_approval: "بانتظار الموافقة",
   approved: "معتمد",
   rejected: "مرفوض",
@@ -1573,6 +1574,111 @@ async function loadSectionData(routePath, title) {
       };
       try { await renderList(); }
       catch (e) { body.innerHTML = sectionErrorHtml("تعذر تحميل الفواتير: " + ((e && e.message) || e)); }
+      return;
+    }
+
+    if (routePath === "/sales/returns") {
+      // المخطط الفعلي: sales_returns + sales_return_items + customers/batches.
+      // كان المسار يعرض «قيد الإعداد» رغم وجود الجداول.
+      const tenantId = await getTenantId();
+      const fmtMoney = (v) => Number(v || 0).toLocaleString("ar-EG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const fmtDate = (v) => (v ? new Date(v).toLocaleDateString("ar-EG") : "—");
+      const renderList = async () => {
+        const retRes = await client.from("sales_returns")
+          .select("id,doc_number,reason,status,total,created_at,customer:customers(name,phone),invoice:sales_invoices(doc_number)")
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: false })
+          .limit(100);
+        if (retRes.error) throw new Error(retRes.error.message);
+        const returns = retRes.data || [];
+        const sum = returns.reduce((s, r) => s + Number(r.total || 0), 0);
+        body.innerHTML = `
+          <div class="card" style="margin-bottom:1rem;text-align:right;">
+            <h3>↩️ مرتجعات البيع</h3>
+            <p class="muted" style="margin:0;font-size:0.9rem;">عدد المرتجعات: ${returns.length} — الإجمالي: ${fmtMoney(sum)} جنيه</p>
+          </div>
+          ${returns.length ? `
+            <div style="overflow-x:auto;">
+              <table style="width:100%;border-collapse:collapse;min-width:700px;">
+                <thead><tr style="border-bottom:2px solid #ddd;text-align:right;">
+                  <th style="padding:0.5rem;">رقم المرتجع</th>
+                  <th style="padding:0.5rem;">العميل</th>
+                  <th style="padding:0.5rem;">الفاتورة</th>
+                  <th style="padding:0.5rem;">الحالة</th>
+                  <th style="padding:0.5rem;">الإجمالي</th>
+                  <th style="padding:0.5rem;">التاريخ</th>
+                  <th style="padding:0.5rem;"></th>
+                </tr></thead>
+                <tbody>
+                  ${returns.map((ret) => `
+                  <tr style="border-bottom:1px solid #eee;">
+                    <td style="padding:0.5rem;">${esc(ret.doc_number || String(ret.id).slice(0, 8))}</td>
+                    <td style="padding:0.5rem;">${esc((ret.customer && ret.customer.name) || "—")}</td>
+                    <td style="padding:0.5rem;">${esc((ret.invoice && ret.invoice.doc_number) || "—")}</td>
+                    <td style="padding:0.5rem;"><span style="padding:0.25rem 0.5rem;background:#f3f4f6;border-radius:4px;">${esc(STATUS_LABELS[ret.status] || ret.status || "—")}</span></td>
+                    <td style="padding:0.5rem;">${fmtMoney(ret.total)}</td>
+                    <td style="padding:0.5rem;">${esc(fmtDate(ret.created_at))}</td>
+                    <td style="padding:0.5rem;"><button class="btn" type="button" data-return-view="${esc(ret.id)}">عرض</button></td>
+                  </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>` : sectionEmptyHtml("لا توجد مرتجعات بيع بعد.")}`;
+        body.querySelectorAll("[data-return-view]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const ret = returns.find((x) => x.id === btn.getAttribute("data-return-view"));
+            if (ret) renderDetail(ret).catch((e) => { body.innerHTML = sectionErrorHtml("تعذر تحميل المرتجع: " + ((e && e.message) || e)); });
+          });
+        });
+      };
+      const renderDetail = async (ret) => {
+        const itemsRes = await client.from("sales_return_items")
+          .select("id,qty,unit_price,medicine:medicines(trade_name_ar,sku),batch:batches(batch_no,expiry_date)")
+          .eq("tenant_id", tenantId)
+          .eq("return_id", ret.id);
+        if (itemsRes.error) throw new Error(itemsRes.error.message);
+        const items = itemsRes.data || [];
+        body.innerHTML = `
+          <div class="card" style="margin-bottom:1rem;text-align:right;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <h3 style="margin:0;">↩️ مرتجع ${esc(ret.doc_number || String(ret.id).slice(0, 8))}</h3>
+              <button class="btn" type="button" data-return-back>← رجوع للقائمة</button>
+            </div>
+            <p class="muted" style="margin:0.5rem 0 0;font-size:0.9rem;">
+              العميل: ${esc((ret.customer && ret.customer.name) || "—")}
+              — الفاتورة: ${esc((ret.invoice && ret.invoice.doc_number) || "—")}
+              — الحالة: ${esc(STATUS_LABELS[ret.status] || ret.status || "—")}
+              — التاريخ: ${esc(fmtDate(ret.created_at))}
+            </p>
+            <p class="muted" style="margin:0.5rem 0 0;font-size:0.9rem;">السبب: ${esc(ret.reason || "—")}</p>
+            <p style="margin:0.5rem 0 0;font-size:0.9rem;"><strong>الإجمالي: ${fmtMoney(ret.total)} جنيه</strong></p>
+          </div>
+          ${items.length ? `
+            <div style="overflow-x:auto;">
+              <table style="width:100%;border-collapse:collapse;min-width:600px;">
+                <thead><tr style="border-bottom:2px solid #ddd;text-align:right;">
+                  <th style="padding:0.5rem;">الصنف</th>
+                  <th style="padding:0.5rem;">التشغيلة</th>
+                  <th style="padding:0.5rem;">الكمية</th>
+                  <th style="padding:0.5rem;">سعر الوحدة</th>
+                  <th style="padding:0.5rem;">الإجمالي</th>
+                </tr></thead>
+                <tbody>
+                  ${items.map((it) => `
+                  <tr style="border-bottom:1px solid #eee;">
+                    <td style="padding:0.5rem;">${esc((it.medicine && (it.medicine.trade_name_ar || it.medicine.sku)) || "—")}</td>
+                    <td style="padding:0.5rem;">${esc((it.batch && (it.batch.batch_no + (it.batch.expiry_date ? " (" + String(it.batch.expiry_date).slice(0, 10) + ")" : ""))) || "—")}</td>
+                    <td style="padding:0.5rem;">${esc(it.qty)}</td>
+                    <td style="padding:0.5rem;">${fmtMoney(it.unit_price)}</td>
+                    <td style="padding:0.5rem;">${fmtMoney(Number(it.qty || 0) * Number(it.unit_price || 0))}</td>
+                  </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>` : sectionEmptyHtml("لا توجد بنود لهذا المرتجع.")}`;
+        const back = body.querySelector("[data-return-back]");
+        if (back) back.addEventListener("click", () => { renderList().catch((e) => { body.innerHTML = sectionErrorHtml("تعذر تحميل المرتجعات: " + ((e && e.message) || e)); }); });
+      };
+      try { await renderList(); }
+      catch (e) { body.innerHTML = sectionErrorHtml("تعذر تحميل المرتجعات: " + ((e && e.message) || e)); }
       return;
     }
 
