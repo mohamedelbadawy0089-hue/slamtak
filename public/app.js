@@ -1682,6 +1682,53 @@ async function loadSectionData(routePath, title) {
       return;
     }
 
+    if (routePath === "/sales/payments") {
+      // المخطط الفعلي: customer_payments (هجرة 0036) + customers + sales_invoices.
+      // جدول payments في 0009 لمورّدي المشتريات فقط.
+      const tenantId = await getTenantId();
+      const fmtMoney = (v) => Number(v || 0).toLocaleString("ar-EG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const fmtDate = (v) => (v ? new Date(v).toLocaleDateString("ar-EG") : "—");
+      const methodLabels = { cash: "نقدي", bank_transfer: "تحويل بنكي", cheque: "شيك", card: "بطاقة", other: "أخرى" };
+      const payRes = await client.from("customer_payments")
+        .select("id,amount,method,reference,notes,paid_at,customer:customers(name,phone),invoice:sales_invoices(doc_number)")
+        .eq("tenant_id", tenantId)
+        .order("paid_at", { ascending: false })
+        .limit(100);
+      if (payRes.error) throw new Error(payRes.error.message);
+      const payments = payRes.data || [];
+      const sum = payments.reduce((s, p) => s + Number(p.amount || 0), 0);
+      body.innerHTML = `
+        <div class="card" style="margin-bottom:1rem;text-align:right;">
+          <h3>💵 مدفوعات المبيعات</h3>
+          <p class="muted" style="margin:0;font-size:0.9rem;">عدد الدفعات: ${payments.length} — الإجمالي: ${fmtMoney(sum)} جنيه</p>
+        </div>
+        ${payments.length ? `
+          <div style="overflow-x:auto;">
+            <table style="width:100%;border-collapse:collapse;min-width:680px;">
+              <thead><tr style="border-bottom:2px solid #ddd;text-align:right;">
+                <th style="padding:0.5rem;">العميل</th>
+                <th style="padding:0.5rem;">الفاتورة</th>
+                <th style="padding:0.5rem;">المبلغ</th>
+                <th style="padding:0.5rem;">طريقة الدفع</th>
+                <th style="padding:0.5rem;">المرجع</th>
+                <th style="padding:0.5rem;">التاريخ</th>
+              </tr></thead>
+              <tbody>
+                ${payments.map((p) => `
+                <tr style="border-bottom:1px solid #eee;">
+                  <td style="padding:0.5rem;">${esc((p.customer && p.customer.name) || "—")}</td>
+                  <td style="padding:0.5rem;">${esc((p.invoice && p.invoice.doc_number) || "—")}</td>
+                  <td style="padding:0.5rem;">${fmtMoney(p.amount)}</td>
+                  <td style="padding:0.5rem;"><span style="padding:0.25rem 0.5rem;background:#f3f4f6;border-radius:4px;">${esc(methodLabels[p.method] || p.method || "—")}</span></td>
+                  <td style="padding:0.5rem;">${esc(p.reference || "—")}</td>
+                  <td style="padding:0.5rem;">${esc(fmtDate(p.paid_at))}</td>
+                </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>` : sectionEmptyHtml("لا توجد مدفوعات مبيعات بعد.")}`;
+      return;
+    }
+
     // أقسام المبيعات الفرعية: شاشات قيد الإعداد تُعرض كرسالة واضحة
     // (روابطها موجودة في صفحة المبيعات، ولا يبقى التحميل معلّقاً إلى الأبد)
     if (routePath.indexOf("/sales/") === 0) {
