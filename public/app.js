@@ -1472,6 +1472,114 @@ async function loadSectionData(routePath, title) {
       return;
     }
 
+    if (routePath === "/sales/quotes") {
+      // المخطط الفعلي: sales_quotes + sales_quote_items (هجرة 0037) + customers.
+      // كان المسار يعرض «قيد الإعداد» رغم وجود الشاشة في القائمة.
+      const tenantId = await getTenantId();
+      const fmtMoney = (v) => Number(v || 0).toLocaleString("ar-EG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const fmtDate = (v) => (v ? new Date(v).toLocaleDateString("ar-EG") : "—");
+      const renderList = async () => {
+        const qRes = await client.from("sales_quotes")
+          .select("id,doc_number,status,subtotal,discount_total,vat_total,total,valid_until,created_at,customer:customers(name,phone)")
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: false })
+          .limit(100);
+        if (qRes.error) throw new Error(qRes.error.message);
+        const quotes = qRes.data || [];
+        const sum = quotes.reduce((s, q) => s + Number(q.total || 0), 0);
+        body.innerHTML = `
+          <div class="card" style="margin-bottom:1rem;text-align:right;">
+            <h3>🏷️ عروض الأسعار</h3>
+            <p class="muted" style="margin:0;font-size:0.9rem;">عدد العروض: ${quotes.length} — الإجمالي: ${fmtMoney(sum)} جنيه</p>
+          </div>
+          ${quotes.length ? `
+            <div style="overflow-x:auto;">
+              <table style="width:100%;border-collapse:collapse;min-width:700px;">
+                <thead><tr style="border-bottom:2px solid #ddd;text-align:right;">
+                  <th style="padding:0.5rem;">رقم العرض</th>
+                  <th style="padding:0.5rem;">العميل</th>
+                  <th style="padding:0.5rem;">الحالة</th>
+                  <th style="padding:0.5rem;">الإجمالي</th>
+                  <th style="padding:0.5rem;">صالح حتى</th>
+                  <th style="padding:0.5rem;">التاريخ</th>
+                  <th style="padding:0.5rem;"></th>
+                </tr></thead>
+                <tbody>
+                  ${quotes.map((q) => `
+                  <tr style="border-bottom:1px solid #eee;">
+                    <td style="padding:0.5rem;">${esc(q.doc_number || String(q.id).slice(0, 8))}</td>
+                    <td style="padding:0.5rem;">${esc((q.customer && q.customer.name) || "—")}</td>
+                    <td style="padding:0.5rem;"><span style="padding:0.25rem 0.5rem;background:#f3f4f6;border-radius:4px;">${esc(STATUS_LABELS[q.status] || q.status || "—")}</span></td>
+                    <td style="padding:0.5rem;">${fmtMoney(q.total)}</td>
+                    <td style="padding:0.5rem;">${esc(fmtDate(q.valid_until))}</td>
+                    <td style="padding:0.5rem;">${esc(fmtDate(q.created_at))}</td>
+                    <td style="padding:0.5rem;"><button class="btn" type="button" data-quote-view="${esc(q.id)}">عرض</button></td>
+                  </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>` : sectionEmptyHtml("لا توجد عروض أسعار بعد.")}`;
+        body.querySelectorAll("[data-quote-view]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const q = quotes.find((x) => x.id === btn.getAttribute("data-quote-view"));
+            if (q) renderDetail(q).catch((e) => { body.innerHTML = sectionErrorHtml("تعذر تحميل عرض السعر: " + ((e && e.message) || e)); });
+          });
+        });
+      };
+      const renderDetail = async (q) => {
+        const itemsRes = await client.from("sales_quote_items")
+          .select("id,qty,unit_price,discount,vat_amount,line_total,medicine:medicines(trade_name_ar,sku),unit:units(name)")
+          .eq("tenant_id", tenantId)
+          .eq("quote_id", q.id);
+        if (itemsRes.error) throw new Error(itemsRes.error.message);
+        const items = itemsRes.data || [];
+        body.innerHTML = `
+          <div class="card" style="margin-bottom:1rem;text-align:right;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <h3 style="margin:0;">🏷️ عرض سعر ${esc(q.doc_number || String(q.id).slice(0, 8))}</h3>
+              <button class="btn" type="button" data-quote-back>← رجوع للقائمة</button>
+            </div>
+            <p class="muted" style="margin:0.5rem 0 0;font-size:0.9rem;">
+              العميل: ${esc((q.customer && q.customer.name) || "—")}
+              — الحالة: ${esc(STATUS_LABELS[q.status] || q.status || "—")}
+              — صالح حتى: ${esc(fmtDate(q.valid_until))}
+              — التاريخ: ${esc(fmtDate(q.created_at))}
+            </p>
+            <p style="margin:0.5rem 0 0;font-size:0.9rem;">
+              المجموع الفرعي: ${fmtMoney(q.subtotal)} — الخصم: ${fmtMoney(q.discount_total)} — الضريبة: ${fmtMoney(q.vat_total)} — <strong>الإجمالي: ${fmtMoney(q.total)} جنيه</strong>
+            </p>
+          </div>
+          ${items.length ? `
+            <div style="overflow-x:auto;">
+              <table style="width:100%;border-collapse:collapse;min-width:600px;">
+                <thead><tr style="border-bottom:2px solid #ddd;text-align:right;">
+                  <th style="padding:0.5rem;">الصنف</th>
+                  <th style="padding:0.5rem;">الوحدة</th>
+                  <th style="padding:0.5rem;">الكمية</th>
+                  <th style="padding:0.5rem;">سعر الوحدة</th>
+                  <th style="padding:0.5rem;">الخصم</th>
+                  <th style="padding:0.5rem;">الإجمالي</th>
+                </tr></thead>
+                <tbody>
+                  ${items.map((it) => `
+                  <tr style="border-bottom:1px solid #eee;">
+                    <td style="padding:0.5rem;">${esc((it.medicine && (it.medicine.trade_name_ar || it.medicine.sku)) || "—")}</td>
+                    <td style="padding:0.5rem;">${esc((it.unit && it.unit.name) || "—")}</td>
+                    <td style="padding:0.5rem;">${esc(it.qty)}</td>
+                    <td style="padding:0.5rem;">${fmtMoney(it.unit_price)}</td>
+                    <td style="padding:0.5rem;">${fmtMoney(it.discount)}</td>
+                    <td style="padding:0.5rem;">${fmtMoney(it.line_total)}</td>
+                  </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>` : sectionEmptyHtml("لا توجد بنود لهذا العرض.")}`;
+        const back = body.querySelector("[data-quote-back]");
+        if (back) back.addEventListener("click", () => { renderList().catch((e) => { body.innerHTML = sectionErrorHtml("تعذر تحميل العروض: " + ((e && e.message) || e)); }); });
+      };
+      try { await renderList(); }
+      catch (e) { body.innerHTML = sectionErrorHtml("تعذر تحميل عروض الأسعار: " + ((e && e.message) || e)); }
+      return;
+    }
+
     if (routePath === "/sales/invoices") {
       // المخطط الفعلي: sales_invoices + sales_invoice_items + customers.
       // كان المسار يعرض «قيد الإعداد» رغم وجود الجداول.
